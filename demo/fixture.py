@@ -25,14 +25,93 @@ def user(cwd, text):
 
 def asst(text):
     return {"type": "assistant", "message": {"role": "assistant", "content": [
-        {"type": "tool_use", "name": "Bash", "input": {"command": "true"}},
         {"type": "text", "text": text}]}}
 
 
 def tool_noise(n):
-    # tool results make up most of a real transcript; ccs skips them
+    # Tool results make up most of a real transcript. These answer no call, so
+    # the viewer leaves them out; they only give the files a realistic size.
     return [{"type": "user", "message": {"content": [
         {"type": "tool_result", "content": "x" * 900}]}} for _ in range(n)]
+
+
+calls = 0
+
+
+def tool(name, inp, text, result=None, error=False):
+    """A tool call and its result, as Claude Code records them."""
+    global calls
+    calls += 1
+    tid = "toolu_demo%03d" % calls
+    res = {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": text, "is_error": error}]}}
+    if result is not None:
+        res["toolUseResult"] = result
+    return [{"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": tid, "name": name, "input": inp}]}}, res]
+
+
+def bash(cmd, out):
+    return tool("Bash", {"command": cmd}, out, {"stdout": out, "stderr": "", "interrupted": False})
+
+
+def read(path, n):
+    return tool("Read", {"file_path": path}, "(file)", {"type": "text", "file": {"filePath": path, "numLines": n}})
+
+
+def write(path, content):
+    return tool("Write", {"file_path": path, "content": content}, "File created",
+                {"type": "create", "filePath": path, "content": content, "structuredPatch": []})
+
+
+def edit(path, start, lines):
+    old = sum(1 for l in lines if not l.startswith("+"))
+    new = sum(1 for l in lines if not l.startswith("-"))
+    return tool("Edit", {"file_path": path}, "The file has been updated",
+                {"filePath": path, "structuredPatch": [
+                    {"oldStart": start, "oldLines": old, "newStart": start, "newLines": new, "lines": lines}]})
+
+
+def worked(seconds):
+    return [{"type": "system", "subtype": "turn_duration", "durationMs": seconds * 1000}]
+
+
+def checkout_work(cwd):
+    """What Claude did in each turn of the checkout session, before answering."""
+    co = os.path.join(cwd, "checkout")
+    return [
+        read(os.path.join(co, "handler.go"), 612)
+        + write(os.path.join(co, "step.go"),
+                "package checkout\n\nimport \"context\"\n\n// Step is one stage of placing an order.\n"
+                "type Step interface {\n\tApply(ctx context.Context, o *Order) error\n}\n")
+        + edit(os.path.join(co, "handler.go"), 88, [
+            " \tfunc (h *Handler) Place(ctx context.Context, o *Order) error {",
+            "-\t\tif err := h.authorise(ctx, o); err != nil {",
+            "-\t\t\treturn err",
+            "-\t\t}",
+            "+\t\tfor _, s := range h.steps {",
+            "+\t\t\tif err := s.Apply(ctx, o); err != nil {",
+            "+\t\t\t\treturn fmt.Errorf(\"%T: %w\", s, err)",
+            "+\t\t\t}",
+            "+\t\t}",
+            " \t\treturn nil"])
+        + bash("go test ./checkout/...", "ok  \twebshop/checkout\t0.84s\nok  \twebshop/checkout/payment\t0.31s\n"
+               "ok  \twebshop/checkout/tax\t0.12s\nok  \twebshop/checkout/shipping\t0.27s\n"
+               "ok  \twebshop/checkout/internal/testutil\t0.05s")
+        + worked(194),
+        edit(os.path.join(co, "payment.go"), 41, [
+            " \tfunc (p *Payment) Refund(ctx context.Context, o *Order) error {",
+            "+\t\tif !o.Captured {",
+            "+\t\t\treturn p.client.Void(ctx, o.AuthID)",
+            "+\t\t}",
+            " \t\treturn p.client.Refund(ctx, o.ChargeID)"])
+        + bash("go test -run Refund ./checkout/payment", "ok  \twebshop/checkout/payment\t0.22s")
+        + worked(48),
+        edit(os.path.join(cwd, "flags.yaml"), 12, [
+            " search_v3: true",
+            "+checkout_v2: false"])
+        + worked(21),
+    ]
 
 
 CHECKOUT = [
@@ -98,8 +177,9 @@ for rel, sessions in PROJECTS.items():
         f.write("demo\n")
     for sid, age, kind, title, convo, noise in sessions:
         recs = [{"type": "user", "isMeta": True, "message": {"content": "<local-command-caveat/>"}}]
-        for q, a in convo:
-            recs += [user(cwd, q), *tool_noise(noise // max(len(convo), 1)), asst(a)]
+        work = checkout_work(cwd) if convo is CHECKOUT else [[] for _ in convo]
+        for (q, a), did in zip(convo, work):
+            recs += [user(cwd, q), *tool_noise(noise // max(len(convo), 1)), *did[:-1], asst(a), *did[-1:]]
         if kind == "ai":
             recs.append({"type": "ai-title", "aiTitle": title})
         elif kind == "renamed":

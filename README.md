@@ -2,8 +2,8 @@
 
 Browse Claude Code sessions in the terminal, grouped by project. Search the
 text of all of them, see which running ones are waiting for you, preview how a
-conversation ended, then view it as markdown, resume it, open it in VS Code, or
-delete it.
+conversation ended, then read it the way Claude Code shows it, resume it, open
+it in VS Code as markdown, or delete it.
 
 ![ccs demo: browse projects with a preview, read a session, search all sessions, delete](demo/demo.gif)
 
@@ -27,8 +27,8 @@ The macOS binaries are not signed. Downloaded with `curl` as above they run
 as they are; one downloaded with a browser is blocked by Gatekeeper until you
 run `xattr -d com.apple.quarantine ccs`.
 
-Optional: `glow` for rendered markdown (otherwise `less -R`), VS Code's `code`
-on `PATH` for `o`, and `claude` on `PATH` for `c`.
+Optional: VS Code's `code` on `PATH` for `o`, and `claude` on `PATH` for `c`.
+Sessions are read in `less`, which macOS and Linux come with.
 
 ## Use
 
@@ -54,7 +54,8 @@ session it was on, and a filter stays applied.
 | PgUp PgDn / b f | page | page |
 | Home End / g G | first, last | first, last |
 | `/` | fuzzy filter by path | fuzzy filter by title, first prompt or id |
-| Enter / → / l | open the project | view in `glow -p` (falls back to `less -R`); from a search, at the mention |
+| Enter / → / l | open the project | read it in `less`, drawn as Claude Code shows it; from a search, at the mention |
+| `v` | | the same, with tool output and Claude's thinking in full |
 | `s` | search the text of all sessions | search the text of all sessions |
 | `p` | show or hide the preview | show or hide the preview |
 | `P` | move the preview: beside the list or under it | the same |
@@ -169,8 +170,31 @@ and `n` all refuse a running session.
 
 `c` hands the terminal to Claude Code; ccs is back when you exit it.
 
-The markdown has a heading per message with user and assistant text only. Tool
-calls, tool results and meta records are left out.
+The markdown that `o` writes has a heading per message with user and
+assistant text only. Tool calls, tool results and meta records are left out.
+
+## Reading a session
+
+Enter shows a session the way Claude Code draws it: `>` before what you typed,
+`⏺` before what Claude said, Claude's text rendered as markdown, and each tool
+call under its own `⏺` with a short result beneath `⎿`: a few lines of
+command output, `Read 120 lines`, or the diff of an edit with line numbers.
+The dot is green when the call worked and red when it failed or you refused it.
+Slash commands, `!` commands, background tasks finishing, interruptions and
+the time each turn took show up as they do in Claude Code.
+
+Long tool output is cut to its first lines, with `… +N lines` for the rest.
+`v` opens the same view with nothing cut: every line of tool output, Claude's
+thinking where the transcript kept it (mostly it keeps only a signature), and
+the summary a compaction left. This is what ctrl+o shows in Claude Code.
+
+The colours follow your terminal: shading for a dark or a light background,
+and fewer colours, or none with `NO_COLOR`, where the terminal has fewer. The
+page is laid out for the window's width when you open it.
+
+The transcript format is Claude Code's own and not documented, so this follows
+what it writes today. A tool ccs has no summary for, such as an MCP tool, is
+shown with its arguments and the first lines of what it returned.
 
 ## What `D` deletes
 
@@ -186,7 +210,9 @@ session goes. The project then drops out of the list. Prompts typed in the sessi
 ## Tests
 
 `go test ./...` builds a fake `~/.claude` in a temp dir, checks scanning, title
-precedence, markdown, search and date formats, then drives the UI through
+precedence, markdown, the Claude Code view of a session (each kind of record,
+the cut and full views, where a search opens), search and date formats, then
+drives the UI through
 filter, cancel, delete, the running-session guard, the background refresh,
 search, and the preview, including which side it takes at each window size.
 
@@ -199,7 +225,7 @@ Pushing a `v*` tag builds the release archives (`.github/workflows/release.yml`)
 To re-record after a UI change:
 
 ```sh
-brew install asciinema agg glow
+brew install asciinema agg
 demo/record.sh
 ```
 

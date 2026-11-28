@@ -1,8 +1,8 @@
 // Copyright 2026 Proxi projekt d.o.o.
 // SPDX-License-Identifier: GPL-3.0-only
 
-// ccs browses Claude Code sessions by project: view one as markdown, resume
-// it, open it in VS Code, or delete it.
+// ccs browses Claude Code sessions by project: read one the way Claude Code
+// shows it, resume it, open it in VS Code as markdown, or delete it.
 package main
 
 import (

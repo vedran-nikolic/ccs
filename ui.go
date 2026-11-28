@@ -19,6 +19,7 @@ import (
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -192,6 +193,7 @@ func newList(title string, rows int, short, full []key.Binding) list.Model {
 var (
 	keyOpen    = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open"))
 	keyView    = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "view"))
+	keyAll     = key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "view in full"))
 	keyResume  = key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "resume"))
 	keySearch  = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "search all"))
 	keyPreview = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "preview"))
@@ -259,6 +261,7 @@ type model struct {
 	from      screen // where the search was started, for going back
 
 	width, height int
+	dark          bool      // the terminal's background, for the colours of the viewer
 	preview       bool      // the preview pane is wanted
 	place         placement // where: placeAuto until P or -preview picks a side
 	pvKey         string    // what pvLines was built for
@@ -334,11 +337,12 @@ func newModel(projects []*Project, startIn string) model {
 			keys(keyOpen, keySearch, keyPreview, keySide, keyRescan, keyQuit)),
 		sessList: newList("", 1,
 			keys(keyView, keyResume, keySearch, keyTag, keyDelete, keyBack),
-			keys(keyView, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyRescan, keyQuit)),
+			keys(keyView, keyAll, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyRescan, keyQuit)),
 		hitList: newList("", 2,
 			keys(keyView, keyResume, keySearch, keyBack),
-			keys(keyView, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyQuit)),
+			keys(keyView, keyAll, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyQuit)),
 		preview: true,
+		dark:    true, // until the terminal says otherwise
 	}
 	m.projList.SetStatusBarItemName("project", "projects")
 	m.sessList.SetStatusBarItemName("session", "sessions")
@@ -565,7 +569,7 @@ func livePID(s *Session) int {
 	return s.LivePID
 }
 
-func (m model) Init() tea.Cmd { return tick() }
+func (m model) Init() tea.Cmd { return tea.Batch(tick(), tea.RequestBackgroundColor) }
 
 // Update is update followed by a look at whether the preview is still right.
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -579,6 +583,10 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		return m, nil
+
+	case tea.BackgroundColorMsg:
+		m.dark = msg.IsDark()
 		return m, nil
 
 	case execDoneMsg:
@@ -691,7 +699,12 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 				return m, nil
 			}
 			if s := m.selectedSession(); s != nil {
-				return m, m.view(s)
+				return m, m.view(s, false)
+			}
+			return m, nil
+		case "v":
+			if s := m.selectedSession(); s != nil {
+				return m, m.view(s, true)
 			}
 			return m, nil
 		case "left", "h", "backspace":
@@ -1073,35 +1086,43 @@ func (m model) View() tea.View {
 
 // ---------------------------------------------------------------- actions
 
-// view opens the conversation in glow, or less. From the search results it
-// opens at the first mention of the search text.
-func (m *model) view(s *Session) tea.Cmd {
-	md, err := s.Markdown()
+// view opens the conversation in less, drawn the way Claude Code shows it
+// (see Transcript); verbose shows tool output and thinking in full. From the
+// search results it opens at the first message that mentions the search text.
+func (m *model) view(s *Session, verbose bool) tea.Cmd {
+	less, err := exec.LookPath("less")
+	if err != nil {
+		m.footer = "cannot view: less is not on PATH"
+		return nil
+	}
+	o := viewOpts{width: m.width - 1, dark: m.dark, verbose: verbose}
+	if m.screen == resultsScreen {
+		o.query = m.query
+	}
+	r, err := s.Transcript(o)
 	if err != nil {
 		m.footer = "read: " + err.Error()
 		return nil
 	}
-	f, err := os.CreateTemp("", "ccs-*.md")
+	f, err := os.CreateTemp("", "ccs-*.txt")
 	if err != nil {
 		m.footer = err.Error()
 		return nil
 	}
-	f.WriteString(md)
+	// colours as this terminal can show them: fewer, or none for NO_COLOR
+	w := &colorprofile.Writer{Forward: f, Profile: colorprofile.Detect(os.Stdout, os.Environ())}
+	w.WriteString(r.text)
 	f.Close()
 
-	var c *exec.Cmd
-	if _, err := exec.LookPath("glow"); err == nil {
-		c = exec.Command("glow", "-p", f.Name())
-	} else {
-		c = exec.Command("less", "-R", f.Name())
+	// -R passes the colours through and lets a search see past them.
+	args := []string{"-R"}
+	switch {
+	case r.hitNth > 0: // the hitNth line with the query is in that message
+		args = append(args, "-I", fmt.Sprintf("+%d/%s", r.hitNth, regexp.QuoteMeta(o.query)))
+	case r.hitLine > 0:
+		args = append(args, fmt.Sprintf("+%d", r.hitLine))
 	}
-	if m.screen == resultsScreen && m.query != "" {
-		// less takes the jump from $LESS, also when glow is the one starting
-		// it. -R so the search sees the text and not glow's colour codes; a $
-		// would end the option, so it becomes "any character".
-		pattern := strings.ReplaceAll(regexp.QuoteMeta(m.query), "$", ".")
-		c.Env = append(os.Environ(), "PAGER=less -R", "LESS=-i +/"+pattern)
-	}
+	c := exec.Command(less, append(args, f.Name())...)
 	return tea.ExecProcess(c, func(err error) tea.Msg {
 		os.Remove(f.Name())
 		return execDoneMsg{"viewer", err}

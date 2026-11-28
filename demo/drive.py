@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Drives `ccs -a` in a pty for the recording. Run by record.sh, not directly.
 
-Not expect: the macOS one garbles 4-byte UTF-8 such as the emoji in the
-markdown headings.
+Not expect: the macOS one garbles 4-byte UTF-8.
 """
 import os
 import pty
@@ -18,7 +17,8 @@ import fcntl
 ROWS, COLS = 30, 108
 out = sys.stdout.buffer
 
-# What a real terminal would answer. glow waits seconds for each otherwise.
+# What a real terminal would answer: ccs asks for the background colour to
+# shade the session view for a dark or a light terminal.
 REPLIES = {
     b"\x1b]10;?": b"\x1b]10;rgb:e6e6/eded/f3f3\x1b\\",  # foreground colour
     b"\x1b]11;?": b"\x1b]11;rgb:0d0d/1111/1717\x1b\\",  # background colour
@@ -50,8 +50,7 @@ def pump(fd):
         for q, a in REPLIES.items():
             if q in data:
                 os.write(fd, a)
-        # glow pads inline code with no-break spaces, which agg draws as boxes
-        out.write(data.replace(b"\xc2\xa0", b" "))
+        out.write(data)
         out.flush()
 
 
@@ -97,11 +96,11 @@ key(DOWN, 0.9); key(DOWN, 0.7); key("k", 0.5); key("k", 0.9)
 key(ENTER, 2.2)
 key(DOWN, 1.3); key(DOWN, 1.3); key("k", 0.4); key("k", 0.8)
 
-# read the top session as markdown in glow, then come back
+# read the top session the way Claude Code shows it, then come back
 key(ENTER, 2.4)
-for _ in range(5):
-    key(DOWN, 0.25)
-time.sleep(1.0)
+for _ in range(14):
+    key(DOWN, 0.2)
+time.sleep(1.4)
 key("q", 1.3)
 
 # search the text of every session, and open one at the match
