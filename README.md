@@ -30,6 +30,12 @@ run `xattr -d com.apple.quarantine ccs`.
 Optional: VS Code's `code` on `PATH` for `o`, and `claude` on `PATH` for `c`.
 Sessions are read in `less`, which macOS and Linux come with.
 
+On Windows, ccs runs under WSL2: install the Linux binary inside WSL with the
+commands above. Claude Code must be installed in WSL as well, not on Windows.
+ccs reads the sessions in WSL's `~/.claude`, and `c` resumes them with the
+`claude` in WSL. Sessions from Claude Code on Windows are in a different
+`.claude` folder and do not appear.
+
 ## Use
 
 ```sh
