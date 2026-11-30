@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const idLong = "77777777-7777-7777-7777-777777777777"
@@ -42,20 +43,27 @@ func longSession(t *testing.T, root string) string {
 	return path
 }
 
-func readingModel(t *testing.T) (model, string) {
+func readingModel(t *testing.T, claudeView bool) (model, string) {
 	root := fixture(t)
 	path := longSession(t, root)
 	projects, _ := scanAll(nil)
 	m := newModel(projects, filepath.Join(root, "projects/-work-app"))
 	m = send(t, m, tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.claudeView = claudeView
 	selectID(&m, idLong)
 	m = send(t, m, tea.WindowSizeMsg{Width: 120, Height: 40}) // let the preview catch up
 	return m, path
 }
 
 func TestReadingPreview(t *testing.T) {
-	m, path := readingModel(t)
-	if !strings.Contains(screenText(m), "preview · tab scrolls") {
+	for _, cv := range []bool{true, false} {
+		t.Run(map[bool]string{true: "claude", false: "text"}[cv], func(t *testing.T) { testReading(t, cv) })
+	}
+}
+
+func testReading(t *testing.T, claudeView bool) {
+	m, path := readingModel(t, claudeView)
+	if !strings.Contains(screenText(m), "· tab scrolls") {
 		t.Fatalf("the preview heading should mention tab:\n%s", screenText(m))
 	}
 	idx := m.sessList.Index()
@@ -103,7 +111,7 @@ func TestReadingPreview(t *testing.T) {
 	}
 
 	m = send(t, m, press("tab"))
-	if m.reading || !strings.Contains(screenText(m), "preview · tab scrolls") {
+	if m.reading || !strings.Contains(screenText(m), "· tab scrolls") {
 		t.Errorf("tab gives the keys back:\n%s", screenText(m))
 	}
 	m = send(t, m, press("tab"), press("esc"))
@@ -126,7 +134,13 @@ func TestReadingPreview(t *testing.T) {
 
 // From a search result, reading starts at the first message that mentions it.
 func TestReadingFromSearch(t *testing.T) {
-	m, _ := readingModel(t)
+	for _, cv := range []bool{true, false} {
+		t.Run(map[bool]string{true: "claude", false: "text"}[cv], func(t *testing.T) { testReadingFromSearch(t, cv) })
+	}
+}
+
+func testReadingFromSearch(t *testing.T, claudeView bool) {
+	m, _ := readingModel(t, claudeView)
 	m = send(t, m, press("s"))
 	for _, r := range "needle" {
 		m = send(t, m, press(string(r)))
@@ -147,5 +161,42 @@ func TestReadingFromSearch(t *testing.T) {
 	}
 	if !found || m.rd.of[m.rd.top] != 12 {
 		t.Errorf("reading should open at message 12, top is message %d:\n%s", m.rd.of[m.rd.top], s)
+	}
+}
+
+// m switches the style while reading, and the same message stays on top.
+func TestReadingSwitchStyle(t *testing.T) {
+	m, _ := readingModel(t, true)
+	m = send(t, m, press("tab"), press("g"))
+	for range 25 {
+		m = send(t, m, press("j"))
+	}
+	on := m.rd.of[m.rd.top]
+	m = send(t, m, press("m"))
+	if !m.reading || m.claudeView || m.rd.of[m.rd.top] != on {
+		t.Errorf("after m: reading %v, Claude Code style %v, message %d on top, want %d",
+			m.reading, m.claudeView, m.rd.of[m.rd.top], on)
+	}
+	m = send(t, m, press("m"))
+	if !m.claudeView || m.rd.of[m.rd.top] != on {
+		t.Errorf("after m again: message %d on top, want %d", m.rd.of[m.rd.top], on)
+	}
+}
+
+// A mention is marked inside a styled line without losing the style after it.
+func TestHighlightStyled(t *testing.T) {
+	line := boldStyle.Render("find the Needle here")
+	got := highlightStyled(line, "needle")
+	if ansi.Strip(got) != "find the Needle here" {
+		t.Errorf("the text changed: %q", ansi.Strip(got))
+	}
+	if !strings.Contains(got, matchStyle.Render("Needle")) {
+		t.Errorf("the mention is not marked: %q", got)
+	}
+	if after := got[strings.LastIndex(got, "Needle"):]; !strings.Contains(after, "\x1b[1m") {
+		t.Errorf("the text after the mention lost its bold: %q", got)
+	}
+	if highlightStyled(line, "absent") != line {
+		t.Error("a line without the query should stay as it is")
 	}
 }

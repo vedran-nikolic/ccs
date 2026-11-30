@@ -515,12 +515,24 @@ func TestPreviewAndStatus(t *testing.T) {
 		}
 		m = send(t, m, press("down"))
 	}
-	s := screenText(m)
-	for _, want := range []string{"running: waiting for permission", "You", "what does this", "Claude", "Done, see above."} {
+	// drawn as Claude Code shows it, and with m as text
+	s := strings.ReplaceAll(screenText(m), bullet, "⏺")
+	for _, want := range []string{"running: waiting for permission", "> what does   this", "⏺ Bash", "⏺ Done, see above."} {
 		if !strings.Contains(s, want) {
 			t.Errorf("preview missing %q:\n%s", want, s)
 		}
 	}
+	m = send(t, m, press("m"))
+	text := screenText(m)
+	for _, want := range []string{"You", "what does this", "Claude", "Done, see above.", "preview: the conversation as text"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("text preview missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "Bash") {
+		t.Errorf("the text preview leaves tool calls out:\n%s", text)
+	}
+	m = send(t, m, press("m"))
 	if live, status := m.cur.Live(); !live || status != "waiting" {
 		t.Errorf("project should report its waiting session: %v %q", live, status)
 	}
@@ -555,7 +567,7 @@ func TestPreviewPlacement(t *testing.T) {
 				t.Errorf("%s: line wider than the window: %q", what, l)
 			}
 		}
-		if (want != placeNone) != strings.Contains(s, "preview · tab scrolls · p hides") {
+		if (want != placeNone) != strings.Contains(s, "tab scrolls · p hides") {
 			t.Errorf("%s: preview heading shown or missing wrongly:\n%s", what, s)
 		}
 		if side := strings.Contains(s, "│"); side != (want == placeRight) {

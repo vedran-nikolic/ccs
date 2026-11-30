@@ -34,6 +34,8 @@ type viewOpts struct {
 	verbose bool   // tool output, thinking and the like in full, as ctrl+o shows them
 	query   string // a search: report where the first message that mentions it is
 	at      int    // or open at this message, numbered as allMessages does
+	bare    bool   // no title and id at the top: for the preview pane
+	from    int64  // start reading here, at the next whole line: the end of a long transcript
 }
 
 // rendered is a transcript ready for the pager.
@@ -45,19 +47,28 @@ type rendered struct {
 	// that message starts, counted from 1. For opts.at, hitLine is where that
 	// message starts.
 	hitNth, hitLine int
+
+	lines []string // the text, line by line
+	of    []int    // for each line, the message it belongs to (as at counts them), or 0
+	start int      // the line where the message for at or query starts, or -1
 }
 
 // Transcript renders the session for the pager.
 func (s *Session) Transcript(o viewOpts) (rendered, error) {
-	items, hitAt, err := collect(s.Path, o)
+	items, ords, hitAt, err := collect(s.Path, o)
 	if err != nil {
 		return rendered{}, err
 	}
 	v := newTView(o, s.Cwd)
 
-	out := []string{
-		v.claude.Render("✻") + " " + boldStyle.Render(clean(s.Label())),
-		"  " + dimStyle.Render(fmt.Sprintf("%s · %s · %s", s.ID, tildify(s.Cwd), fmtTime(s.Modified))),
+	var out []string
+	var of []int
+	if !o.bare {
+		out = []string{
+			v.claude.Render("✻") + " " + boldStyle.Render(clean(s.Label())),
+			"  " + dimStyle.Render(fmt.Sprintf("%s · %s · %s", s.ID, tildify(s.Cwd), fmtTime(s.Modified))),
+		}
+		of = []int{0, 0}
 	}
 	hitStart := -1
 	for i, it := range items {
@@ -65,17 +76,22 @@ func (s *Session) Transcript(o viewOpts) (rendered, error) {
 		if len(ls) == 0 {
 			continue
 		}
-		if !attached(it) {
-			out = append(out, "")
+		if !attached(it) && (len(out) > 0 || !o.bare) {
+			out, of = append(out, ""), append(of, ords[i])
 		}
 		if hitAt >= 0 && i >= hitAt && hitStart < 0 {
 			hitStart = len(out)
 		}
+		for range ls {
+			of = append(of, ords[i])
+		}
 		out = append(out, ls...)
 	}
-	out = append(out, "")
+	if !o.bare {
+		out, of = append(out, ""), append(of, 0)
+	}
 
-	r := rendered{text: strings.Join(out, "\n") + "\n"}
+	r := rendered{text: strings.Join(out, "\n") + "\n", lines: out, of: of, start: hitStart}
 	if hitStart >= 0 && o.at == 0 {
 		q := strings.ToLower(o.query)
 		n := 0
@@ -215,9 +231,11 @@ func resultText(c json.RawMessage) string {
 
 var skipPrefix = []byte(`{"type":"api-request`) // request blobs: megabytes, never shown
 
-// collect reads the transcript into items. hitAt is the first item of
-// message o.at, or else of the first message that mentions o.query, or -1.
-func collect(path string, o viewOpts) (items []any, hitAt int, err error) {
+// collect reads the transcript into items, and for each the message it
+// belongs to. hitAt is the first item of message o.at, or else of the first
+// message that mentions o.query, or -1. Read from o.from, messages are
+// counted from there.
+func collect(path string, o viewOpts) (items []any, ords []int, hitAt int, err error) {
 	hitAt = -1
 	n := 0 // messages so far
 	q := strings.ToLower(o.query)
@@ -238,7 +256,7 @@ func collect(path string, o viewOpts) (items []any, hitAt int, err error) {
 		case promptItem, textItem, toolItem:
 			lastCommand = ""
 		}
-		items = append(items, it)
+		items, ords = append(items, it), append(ords, n)
 	}
 	// user is anything typed into the prompt: a message, a command, a ! line.
 	user := func(text string) {
@@ -307,7 +325,7 @@ func collect(path string, o viewOpts) (items []any, hitAt int, err error) {
 		}
 	}
 
-	err = eachLine(path, func(line []byte) bool {
+	err = eachLineFrom(path, o.from, func(line []byte) bool {
 		if bytes.HasPrefix(line, skipPrefix) {
 			return true
 		}
@@ -422,7 +440,7 @@ func collect(path string, o viewOpts) (items []any, hitAt int, err error) {
 		}
 		return true
 	})
-	return items, hitAt, err
+	return items, ords, hitAt, err
 }
 
 // tagged is the text between <name> and </name>, or "".
@@ -466,7 +484,7 @@ func newTView(o viewOpts, cwd string) *tview {
 	ld := lipgloss.LightDark(o.dark)
 	v := &tview{
 		o:      o,
-		w:      max(o.width, 40),
+		w:      max(o.width, 20),
 		cwd:    cwd,
 		prompt: lipgloss.NewStyle().Background(ld(lipgloss.Color("#ececec"), lipgloss.Color("#373737"))),
 		bang:   lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true),

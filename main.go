@@ -24,10 +24,15 @@ func main() {
 	showVersion := flag.Bool("v", false, "print the version and exit")
 	where := flag.String("preview", "auto", "where the preview pane goes: auto, right, bottom or off (P moves it, p hides it)")
 	noPreview := flag.Bool("no-preview", false, "the same as -preview=off")
+	style := flag.String("preview-style", "claude", "how the preview shows a session: claude, as Claude Code draws it, or text (m switches)")
 	flag.Parse()
 	place, show, ok := parsePlacement(*where)
 	if !ok {
 		fmt.Fprintf(os.Stderr, "ccs: -preview=%s: want auto, right, bottom or off\n", *where)
+		os.Exit(2)
+	}
+	if *style != "claude" && *style != "text" {
+		fmt.Fprintf(os.Stderr, "ccs: -preview-style=%s: want claude or text\n", *style)
 		os.Exit(2)
 	}
 
@@ -67,6 +72,7 @@ func main() {
 
 	m := newModel(projects, startIn)
 	m.place, m.preview = place, show && !*noPreview
+	m.claudeView = *style == "claude"
 	if _, err := tea.NewProgram(m).Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "ccs:", err)
 		os.Exit(1)

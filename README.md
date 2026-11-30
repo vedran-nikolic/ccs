@@ -42,6 +42,7 @@ ccs reads the sessions in WSL's `~/.claude`, and `c` resumes them with the
 ccs                    # inside a project dir: opens on its sessions
 ccs -a                 # always start at the project list
 ccs -preview=right     # preview beside the list; also bottom, off, auto (default)
+ccs -preview-style=text  # preview a session as text; claude is the default
 ccs -v                 # print the version
 ```
 
@@ -64,6 +65,7 @@ session it was on, and a filter stays applied.
 | `v` | | the same, with tool output and Claude's thinking in full |
 | `s` | search the text of all sessions | search the text of all sessions |
 | Tab | | scroll the preview: the keys go to it until Tab again |
+| `m` | | preview as Claude Code shows the session, or as text |
 | `p` | show or hide the preview | show or hide the preview |
 | `P` | move the preview: beside the list or under it | the same |
 | `c` | | resume in Claude Code (`claude --resume <id>`, in the session's directory) |
@@ -134,8 +136,20 @@ the list and runs the full height; in a narrower window it lies under the list
 and takes two fifths of the height. `P` moves it to the other side and keeps it
 there, and `-preview=right` or `-preview=bottom` starts that way.
 
-The pane is filled from the newest message back: each message gets up to a
-third of it, and the oldest one shown takes whatever room is left.
+A session is drawn the way Claude Code shows it, as in the full view (see
+[Reading a session](#reading-a-session)): the end of the conversation, with
+its last tool calls. From a search, the pane opens at the message that
+mentions the text, with the mentions marked. Only the end of a long
+transcript is read for this, and each drawing is kept until the session
+changes, so moving through the list stays quick.
+
+`m` switches to the text style and back: what you and Claude wrote under
+**You** and **Claude**, without tool calls, filled from the newest message
+back. There each message gets up to a third of the pane, and the oldest one
+shown takes whatever room is left. The text style fits more of the
+conversation into a short pane. `-preview-style=text` starts with it. The
+pane's top line names the other style next to `m`, and when the preview has
+the keys, `m` keeps the message you are reading on top.
 
 Tab gives the preview the keys, to read the selected session in it. The pane
 then holds the whole conversation, every message in full, starting at the end

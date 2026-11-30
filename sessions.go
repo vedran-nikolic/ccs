@@ -163,12 +163,28 @@ func (r *record) text() string {
 // eachLine calls fn for every line of a JSONL file. Lines can be megabytes
 // long (request blobs), so this avoids bufio.Scanner's token limit.
 func eachLine(path string, fn func([]byte) bool) error {
+	return eachLineFrom(path, 0, fn)
+}
+
+// eachLineFrom is eachLine from byte offset from on, starting at the first
+// whole line there.
+func eachLineFrom(path string, from int64, fn func([]byte) bool) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	r := bufio.NewReaderSize(f, 1<<20)
+	if from > 0 {
+		// Start a byte early: when from is the start of a line, the rest of
+		// the line before it is only its newline.
+		if _, err := f.Seek(from-1, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := r.ReadBytes('\n'); err != nil {
+			return nil // no whole line after from
+		}
+	}
 	for {
 		line, err := r.ReadBytes('\n')
 		if len(line) > 0 && !fn(line) {

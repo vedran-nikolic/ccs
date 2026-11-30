@@ -4,6 +4,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -195,5 +196,35 @@ func TestTranscriptAt(t *testing.T) {
 	}
 	if len(want) > 0 {
 		t.Errorf("allMessages missed %v", want)
+	}
+}
+
+// The preview draws only the end of a long transcript: from the middle of a
+// line on, the end comes out the same as from the start.
+func TestTranscriptFrom(t *testing.T) {
+	var b strings.Builder
+	for i := 1; i <= 400; i++ {
+		fmt.Fprintf(&b, `{"type":"user","message":{"content":"question %d"}}`+"\n", i)
+		fmt.Fprintf(&b, `{"type":"assistant","message":{"content":[{"type":"text","text":"answer %d"}]}}`+"\n", i)
+	}
+	p := filepath.Join(t.TempDir(), "88888888-8888-8888-8888-888888888888.jsonl")
+	if err := os.WriteFile(p, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := scanSession(p, nil)
+	whole, _ := s.Transcript(viewOpts{width: 80, bare: true})
+	end, _ := s.Transcript(viewOpts{width: 80, bare: true, from: s.Size/2 + 7})
+	if len(end.lines) >= len(whole.lines) || len(end.lines) < 20 {
+		t.Fatalf("from the middle: %d lines of %d", len(end.lines), len(whole.lines))
+	}
+	got, want := end.lines[len(end.lines)-20:], whole.lines[len(whole.lines)-20:]
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("the end differs:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if first := ansi.Strip(end.lines[0]); !strings.HasPrefix(first, "> question") && !strings.HasPrefix(first, bullet+" answer") {
+		t.Errorf("drawing from the middle should start at a whole message, got %q", first)
+	}
+	if strings.TrimSpace(ansi.Strip(whole.lines[0])) == "" {
+		t.Error("a bare drawing starts with the first message, not a blank line")
 	}
 }

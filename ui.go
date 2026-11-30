@@ -167,6 +167,30 @@ func indexFold(text, q []rune) int {
 	return -1
 }
 
+// highlightStyled marks every mention of query in a line that is already
+// styled, keeping the styles around each mention.
+func highlightStyled(line, query string) string {
+	re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(query))
+	plain := ansi.Strip(line)
+	if query == "" || err != nil {
+		return line
+	}
+	locs := re.FindAllStringIndex(plain, -1)
+	if len(locs) == 0 {
+		return line
+	}
+	var b strings.Builder
+	at := 0 // in cells
+	for _, loc := range locs {
+		from, to := ansi.StringWidth(plain[:loc[0]]), ansi.StringWidth(plain[:loc[1]])
+		b.WriteString(ansi.Cut(line, at, from))
+		b.WriteString(matchStyle.Render(plain[loc[0]:loc[1]]))
+		at = to
+	}
+	b.WriteString(ansi.TruncateLeft(line, at, ""))
+	return b.String()
+}
+
 // highlight renders text in base with every mention of query marked.
 func highlight(text, query string, base lipgloss.Style) string {
 	re, err := regexp.Compile("(?i)" + regexp.QuoteMeta(query))
@@ -201,6 +225,7 @@ var (
 	keyView    = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "view"))
 	keyAll     = key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "view in full"))
 	keyRead    = key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "scroll the preview"))
+	keyStyle   = key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "preview as text or Claude Code"))
 	keyResume  = key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "resume"))
 	keySearch  = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "search all"))
 	keyPreview = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "preview"))
@@ -268,29 +293,32 @@ type model struct {
 	from      screen // where the search was started, for going back
 
 	width, height int
-	dark          bool      // the terminal's background, for the colours of the viewer
-	preview       bool      // the preview pane is wanted
-	place         placement // where: placeAuto until P or -preview picks a side
-	pvKey         string    // what pvLines was built for
-	pvLines       []string  // its content
-	reading       bool      // Tab gave the preview the keys
-	rd            reader    // what it reads then
+	dark          bool                // the terminal's background, for the colours of the viewer
+	preview       bool                // the preview pane is wanted
+	place         placement           // where: placeAuto until P or -preview picks a side
+	pvKey         string              // what pvLines was built for
+	pvLines       []string            // its content
+	reading       bool                // Tab gave the preview the keys
+	rd            reader              // what it reads then
+	claudeView    bool                // the preview draws sessions as Claude Code does, not as text
+	drawings      map[string]rendered // sessions drawn for the preview, by drawKey
 }
 
 // reader is the preview while it has the keys: the whole conversation of the
 // selected session, scrolled with the arrow keys, and so with the mouse wheel,
 // which terminals turn into arrow keys.
 type reader struct {
-	id    string // the session
-	size  int64  // its transcript's size when read; it grows while Claude Code works
-	msgs  []message
-	query string // from a search: marked, and the first message with it shown
-	seek  bool   // still to scroll to that message
-	w     int    // the width lines were wrapped for
-	lines []string
-	of    []int // the message (its N) each line belongs to
-	top   int   // the first line shown
-	end   bool  // kept at the end, so new messages scroll in
+	id         string // the session
+	size       int64  // its transcript's size when read; it grows while Claude Code works
+	msgs       []message
+	query      string // from a search: marked, and the first message with it shown
+	seek       bool   // still to scroll to that message
+	w          int    // the width lines were wrapped for
+	claudeView bool   // and the style they were drawn in
+	lines      []string
+	of         []int // the message (its N) each line belongs to
+	top        int   // the first line shown
+	end        bool  // kept at the end, so new messages scroll in
 }
 
 // The lists follow what other terminals do: every refreshEvery the session
@@ -362,12 +390,14 @@ func newModel(projects []*Project, startIn string) model {
 			keys(keyOpen, keySearch, keyPreview, keySide, keyRescan, keyQuit)),
 		sessList: newList("", 1,
 			keys(keyView, keyResume, keySearch, keyTag, keyDelete, keyBack),
-			keys(keyView, keyAll, keyRead, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyRescan, keyQuit)),
+			keys(keyView, keyAll, keyRead, keyStyle, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyRescan, keyQuit)),
 		hitList: newList("", 2,
 			keys(keyView, keyResume, keySearch, keyBack),
-			keys(keyView, keyAll, keyRead, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyQuit)),
-		preview: true,
-		dark:    true, // until the terminal says otherwise
+			keys(keyView, keyAll, keyRead, keyStyle, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyQuit)),
+		preview:    true,
+		dark:       true, // until the terminal says otherwise
+		claudeView: true,
+		drawings:   map[string]rendered{},
 	}
 	m.projList.SetStatusBarItemName("project", "projects")
 	m.sessList.SetStatusBarItemName("session", "sessions")
@@ -708,6 +738,13 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 				m.asking, m.input = true, ""
 			}
 			return m, nil
+		case "m":
+			m.claudeView = !m.claudeView
+			m.footer = "preview: as Claude Code shows it"
+			if !m.claudeView {
+				m.footer = "preview: the conversation as text"
+			}
+			return m, nil
 		case "p":
 			m.preview = !m.preview
 			if m.preview && m.paneAt() == placeNone {
@@ -934,7 +971,7 @@ func (m *model) syncPreview() {
 		return
 	}
 	item := m.active().SelectedItem()
-	key := fmt.Sprint(m.screen, m.paneAt(), w, h)
+	key := fmt.Sprint(m.screen, m.paneAt(), w, h, m.claudeView, m.dark)
 	switch it := item.(type) {
 	case projectItem:
 		key += fmt.Sprint(it.p.Dir, len(it.p.Sessions), it.p.Modified().UnixNano())
@@ -944,7 +981,7 @@ func (m *model) syncPreview() {
 	case sessionItem:
 		key += fmt.Sprint(it.s.ID, it.s.Size)
 	case hitItem:
-		key += fmt.Sprint(it.s.ID, it.query)
+		key += fmt.Sprint(it.s.ID, it.s.Size, it.query)
 	}
 	if key == m.pvKey {
 		return
@@ -959,9 +996,22 @@ func (m *model) syncPreview() {
 				dimStyle.Render(fmtTime(s.Modified)), sessionTitle(s, false)))
 		}
 	case sessionItem: // how the conversation ended
-		lines = previewTail(tail(it.s.Path, max(12, h)), w, h)
+		if m.claudeView {
+			lines = lastLines(m.drawing(it.s, w, "", false).lines, h)
+		} else {
+			lines = previewTail(tail(it.s.Path, max(12, h)), w, h)
+		}
 	case hitItem: // the message that mentions the search text
-		lines = previewMessage(message{Who: it.hit.Who, Text: it.hit.Context}, it.query, w, h)
+		if m.claudeView {
+			r := m.drawing(it.s, w, it.query, true)
+			if top := hitTop(r, it.query, h); top >= 0 {
+				lines = r.lines[top:min(top+h, len(r.lines))]
+			} else {
+				lines = lastLines(r.lines, h)
+			}
+		} else {
+			lines = previewMessage(message{Who: it.hit.Who, Text: it.hit.Context}, it.query, w, h)
+		}
 	}
 	for i, l := range lines {
 		lines[i] = ansi.Truncate(l, w, "…")
@@ -1035,7 +1085,7 @@ func (m *model) readKey(k string) (cmd tea.Cmd, done bool) {
 			}
 			return m.view(s, k == "v", at), true
 		}
-	case "c", "o", "t", "n", "D", "d", "delete", "s", "p", "P", "r", "q":
+	case "c", "o", "t", "n", "D", "d", "delete", "s", "m", "p", "P", "r", "q":
 		return nil, false
 	}
 	return nil, true
@@ -1053,30 +1103,41 @@ func (m *model) scroll(by int) {
 // the transcript grew, wrapped again when the pane changed width.
 func (m *model) readPreview(s *Session, w, h int) {
 	rd := &m.rd
-	if s.Size != rd.size {
-		rd.msgs, rd.size, rd.w = allMessages(s.Path), s.Size, 0
-	}
-	if w != rd.w {
-		keep := 0 // the message on top stays on top
+	if s.Size != rd.size || w != rd.w || m.claudeView != rd.claudeView {
+		keep := 0 // the message on top stays on top, also in the other style
 		if !rd.end && rd.top < len(rd.of) {
 			keep = rd.of[rd.top]
 		}
-		rd.lines, rd.of = readingLines(rd.msgs, w, rd.query)
-		rd.w = w
-		if rd.seek { // from a search: the first message that mentions it
-			q := strings.ToLower(rd.query)
-			for _, msg := range rd.msgs {
-				if !hidden(msg) && strings.Contains(strings.ToLower(msg.Text), q) {
-					keep = msg.N
-					break
+		seekTo := -1 // from a search: the first message that mentions it
+		if m.claudeView {
+			r := m.drawing(s, w, rd.query, true)
+			rd.lines, rd.of, rd.msgs = r.lines, r.of, nil
+			if rd.seek {
+				seekTo = hitTop(r, rd.query, h)
+			}
+		} else {
+			if rd.msgs == nil || s.Size != rd.size {
+				rd.msgs = allMessages(s.Path)
+			}
+			rd.lines, rd.of = readingLines(rd.msgs, w, rd.query)
+			if rd.seek {
+				q := strings.ToLower(rd.query)
+				for _, msg := range rd.msgs {
+					if !hidden(msg) && strings.Contains(strings.ToLower(msg.Text), q) {
+						keep = msg.N
+						break
+					}
 				}
 			}
-			rd.seek = false
 		}
-		if keep > 0 {
+		rd.size, rd.w, rd.claudeView, rd.seek = s.Size, w, m.claudeView, false
+		switch {
+		case seekTo >= 0:
+			rd.top, rd.end = seekTo, false
+		case keep > 0:
 			rd.end = false
 			for i, n := range rd.of {
-				if n == keep {
+				if n >= keep {
 					rd.top = i
 					break
 				}
@@ -1091,6 +1152,70 @@ func (m *model) readPreview(s *Session, w, h int) {
 	rd.end = rd.top == last
 	m.pvKey = ""
 	m.pvLines = rd.lines[rd.top:min(rd.top+h, len(rd.lines))]
+}
+
+// drawing is a session drawn as Claude Code shows it, for the pane: whole, or
+// only its end, which reads just the end of the transcript. With a query its
+// mentions are marked. Drawings are kept until the transcript, the pane width
+// or the terminal's background change, so moving the cursor back is free.
+func (m *model) drawing(s *Session, w int, query string, whole bool) rendered {
+	key := fmt.Sprint(s.Path, s.Size, w, m.dark, query, whole)
+	if r, ok := m.drawings[key]; ok {
+		return r
+	}
+	o := viewOpts{width: w, dark: m.dark, bare: true, query: query}
+	var r rendered
+	for _, span := range []int64{256 << 10, 4 << 20, 0} { // tool output can fill the end
+		if o.from = 0; !whole && span > 0 {
+			o.from = max(s.Size-span, 0)
+		}
+		r, _ = s.Transcript(o)
+		if o.from == 0 || len(r.lines) >= 80 {
+			break
+		}
+	}
+	if query != "" {
+		for i, l := range r.lines {
+			r.lines[i] = highlightStyled(l, query)
+		}
+	}
+	if len(m.drawings) >= 64 {
+		clear(m.drawings)
+	}
+	m.drawings[key] = r
+	return r
+}
+
+// hitTop is where a pane h lines high shows the match in a drawing with a
+// query: from the start of that message when the match still fits in the
+// pane below it, otherwise from a line above the match. -1 when there is no
+// match.
+func hitTop(r rendered, query string, h int) int {
+	if r.start < 0 {
+		return -1
+	}
+	q := strings.ToLower(query)
+	for i := r.start; i < len(r.lines); i++ {
+		if strings.Contains(strings.ToLower(ansi.Strip(r.lines[i])), q) {
+			if i-r.start <= h-2 {
+				return r.start
+			}
+			return i - 1
+		}
+	}
+	return r.start
+}
+
+// lastLines is the last h lines that are not blank at the end.
+func lastLines(lines []string, h int) []string {
+	n := len(lines)
+	for n > 0 && strings.TrimSpace(ansi.Strip(lines[n-1])) == "" {
+		n--
+	}
+	if n == 0 {
+		return []string{dimStyle.Render("(no conversation)")}
+	}
+	return lines[max(n-h, 0):n]
 }
 
 // readingLines is every message in full, the way the preview shows them, and
@@ -1219,8 +1344,12 @@ func (m model) pvRule(w int) string {
 		return waitStyle.Render(ansi.Truncate(rule, max(w, 0), ""))
 	}
 	label := "── preview · p hides · P moves "
-	if m.screen != projectsScreen {
-		label = "── preview · tab scrolls · p hides · P moves "
+	switch {
+	case m.screen == projectsScreen:
+	case m.claudeView:
+		label = "── preview · m text · tab scrolls · p hides · P moves "
+	default:
+		label = "── preview as text · m Claude Code · tab scrolls · p hides · P moves "
 	}
 	if s := m.selectedSession(); s != nil && s.LivePID != 0 {
 		state := s.LiveStatus
