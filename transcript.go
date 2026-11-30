@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image/color"
 	"regexp"
 	"runtime"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
 	"charm.land/lipgloss/v2"
+	"github.com/alecthomas/chroma/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -474,10 +476,13 @@ type tview struct {
 	fail   lipgloss.Style
 	warn   lipgloss.Style
 	claude lipgloss.Style
-	added  lipgloss.Style
-	gone   lipgloss.Style
 	think  lipgloss.Style
 	strike lipgloss.Style
+
+	// diffs: the shade of an added and a removed line, a stronger one for
+	// the words that changed, and the colours for code
+	addBg, addWord, delBg, delWord color.Color
+	chroma                         *chroma.Style
 }
 
 func newTView(o viewOpts, cwd string) *tview {
@@ -492,10 +497,14 @@ func newTView(o viewOpts, cwd string) *tview {
 		fail:   lipgloss.NewStyle().Foreground(lipgloss.Color("1")),
 		warn:   lipgloss.NewStyle().Foreground(lipgloss.Color("3")),
 		claude: lipgloss.NewStyle().Foreground(lipgloss.Color("#d77757")),
-		added:  lipgloss.NewStyle().Background(ld(lipgloss.Color("#d3f5d3"), lipgloss.Color("#225c2b"))),
-		gone:   lipgloss.NewStyle().Background(ld(lipgloss.Color("#fbd6d6"), lipgloss.Color("#7a2936"))),
 		think:  lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Italic(true),
 		strike: lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Strikethrough(true),
+
+		addBg:   ld(lipgloss.Color("#dafbe1"), lipgloss.Color("#1d3d26")),
+		addWord: ld(lipgloss.Color("#9be9a8"), lipgloss.Color("#2e7a40")),
+		delBg:   ld(lipgloss.Color("#ffebe9"), lipgloss.Color("#4b1f26")),
+		delWord: ld(lipgloss.Color("#ffaba8"), lipgloss.Color("#8f2d3b")),
+		chroma:  chromaStyle(o.dark),
 	}
 	v.md, _ = glamour.NewTermRenderer(glamour.WithStyles(mdStyle(o.dark)), glamour.WithWordWrap(v.w-2))
 	return v
@@ -1083,14 +1092,10 @@ func (v *tview) edit(c *toolCall, r *toolResult) []string {
 		if !v.o.verbose && len(body) > 10 {
 			shown = body[:10]
 		}
+		fg := v.syntax(m.FilePath, shown)
 		for i, l := range shown {
-			num := dimStyle.Render(fmt.Sprintf("%*d", nw, i+1))
-			for j, part := range wrapLine(l, v.w-5-nw-2) {
-				if j > 0 {
-					num = strings.Repeat(" ", nw)
-				}
-				lines = append(lines, num+"  "+part)
-			}
+			cl := codeLine{sign: ' ', num: i + 1, text: []rune(l), fg: pick(fg, i)}
+			lines = append(lines, v.drawCode(cl, nw, v.w-5-nw-1, " ")...)
 		}
 		if len(shown) < len(body) {
 			lines = append(lines, dimStyle.Render(fmt.Sprintf("%s%d lines", foldMark, len(body)-len(shown))))
@@ -1127,41 +1132,13 @@ func (v *tview) edit(c *toolCall, r *toolResult) []string {
 	lines := []string{head}
 
 	nw := len(fmt.Sprint(top))
-	textW := v.w - 5 - nw - 3
 	var diff []string
 	for hi, h := range m.StructuredPatch {
 		if hi > 0 {
 			diff = append(diff, dimStyle.Render(strings.Repeat(" ", nw)+"  ⋮"))
 		}
-		oldN, newN := h.OldStart, h.NewStart
-		for _, l := range h.Lines {
-			sign, text := " ", l
-			if l != "" && strings.ContainsAny(l[:1], " +-\\") {
-				sign, text = l[:1], l[1:]
-			}
-			num, st := newN, plainStyle
-			switch sign {
-			case "+":
-				st = v.added
-				newN++
-			case "-":
-				num, st = oldN, v.gone
-				oldN++
-			case "\\": // "\ No newline at end of file"
-				continue
-			default:
-				oldN++
-				newN++
-			}
-			for j, part := range wrapLine(clean(text), textW) {
-				n, sg := fmt.Sprintf("%*d", nw, num), sign
-				if j > 0 {
-					n, sg = strings.Repeat(" ", nw), " "
-				}
-				row := sg + " " + part
-				row += strings.Repeat(" ", max(textW+2-ansi.StringWidth(row), 0))
-				diff = append(diff, dimStyle.Render(n)+" "+st.Render(row))
-			}
+		for _, l := range v.codeLines(m.FilePath, h) {
+			diff = append(diff, v.drawCode(l, nw, v.w-5-nw-1, string(l.sign)+" ")...)
 		}
 	}
 	if !v.o.verbose && len(diff) > 60 {

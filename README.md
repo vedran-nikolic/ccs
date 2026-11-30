@@ -210,6 +210,10 @@ Enter shows a session the way Claude Code draws it: `>` before what you typed,
 `⏺` before what Claude said, Claude's text rendered as markdown, and each tool
 call under its own `⏺` with a short result beneath `⎿`: a few lines of
 command output, `Read 120 lines`, or the diff of an edit with line numbers.
+Diffs look as they do in VS Code and Claude Code: the code keeps its syntax
+colours, removed and added lines are shaded red and green, and where an added
+line replaces a similar removed one, the words that changed get a stronger
+shade. A new file shows its first lines in colour too.
 The dot is green when the call worked and red when it failed or you refused it.
 Slash commands, `!` commands, background tasks finishing, interruptions and
 the time each turn took show up as they do in Claude Code.

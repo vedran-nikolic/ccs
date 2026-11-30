@@ -86,6 +86,8 @@ def checkout_work(cwd):
                 "type Step interface {\n\tApply(ctx context.Context, o *Order) error\n}\n")
         + edit(os.path.join(co, "handler.go"), 88, [
             " \tfunc (h *Handler) Place(ctx context.Context, o *Order) error {",
+            "-\t\tlog.Printf(\"placing order %s\", o.ID)",
+            "+\t\tlog.Printf(\"placing order %s in %d steps\", o.ID, len(h.steps))",
             "-\t\tif err := h.authorise(ctx, o); err != nil {",
             "-\t\t\treturn err",
             "-\t\t}",
