@@ -33,6 +33,7 @@ type viewOpts struct {
 	dark    bool   // the terminal has a dark background
 	verbose bool   // tool output, thinking and the like in full, as ctrl+o shows them
 	query   string // a search: report where the first message that mentions it is
+	at      int    // or open at this message, numbered as allMessages does
 }
 
 // rendered is a transcript ready for the pager.
@@ -41,7 +42,8 @@ type rendered struct {
 	// For opts.query: the match to open at is the hitNth line of the text
 	// that contains the query (for less's +N/pattern). When no line holds the
 	// whole query, because it wraps, hitNth is 0 and hitLine is the line where
-	// that message starts, counted from 1.
+	// that message starts, counted from 1. For opts.at, hitLine is where that
+	// message starts.
 	hitNth, hitLine int
 }
 
@@ -74,7 +76,7 @@ func (s *Session) Transcript(o viewOpts) (rendered, error) {
 	out = append(out, "")
 
 	r := rendered{text: strings.Join(out, "\n") + "\n"}
-	if hitStart >= 0 {
+	if hitStart >= 0 && o.at == 0 {
 		q := strings.ToLower(o.query)
 		n := 0
 		for i, l := range out {
@@ -89,6 +91,8 @@ func (s *Session) Transcript(o viewOpts) (rendered, error) {
 		if r.hitNth == 0 {
 			r.hitLine = hitStart + 1
 		}
+	} else if hitStart >= 0 {
+		r.hitLine = hitStart + 1
 	}
 	return r, nil
 }
@@ -211,11 +215,15 @@ func resultText(c json.RawMessage) string {
 
 var skipPrefix = []byte(`{"type":"api-request`) // request blobs: megabytes, never shown
 
-// collect reads the transcript into items. hitAt is the first item of the
-// first message that mentions o.query, as search counts them, or -1.
+// collect reads the transcript into items. hitAt is the first item of
+// message o.at, or else of the first message that mentions o.query, or -1.
 func collect(path string, o viewOpts) (items []any, hitAt int, err error) {
 	hitAt = -1
+	n := 0 // messages so far
 	q := strings.ToLower(o.query)
+	if o.at > 0 {
+		q = "" // a message to open at wins over a search
+	}
 	calls := map[string]*toolCall{}
 	tasks := map[string]bool{} // task notifications come twice: queued, then delivered
 	lastCommand := ""
@@ -304,25 +312,33 @@ func collect(path string, o viewOpts) (items []any, hitAt int, err error) {
 			return true
 		}
 		var r trecord
-		if json.Unmarshal(line, &r) != nil || r.IsSidechain {
+		if json.Unmarshal(line, &r) != nil {
+			return true
+		}
+		var ps []tpart
+		if (r.Type == "user" || r.Type == "assistant") && !r.IsMeta {
+			// Messages are counted and searched as messageOf selects them.
+			ps = parts(r.Message.Content)
+			var texts []string
+			for _, p := range ps {
+				if p.Type == "text" && p.Text != "" {
+					texts = append(texts, p.Text)
+				}
+			}
+			if text := strings.Join(texts, "\n"); text != "" {
+				n++
+				if hitAt < 0 && (n == o.at || q != "" && strings.Contains(strings.ToLower(text), q)) {
+					hitAt = len(items)
+				}
+			}
+		}
+		if r.IsSidechain {
 			return true
 		}
 		switch r.Type {
 		case "user", "assistant":
 			if r.IsMeta {
 				return true
-			}
-			ps := parts(r.Message.Content)
-			if q != "" && hitAt < 0 {
-				var texts []string
-				for _, p := range ps {
-					if p.Type == "text" {
-						texts = append(texts, p.Text)
-					}
-				}
-				if strings.Contains(strings.ToLower(strings.Join(texts, "\n")), q) {
-					hitAt = len(items)
-				}
 			}
 			if r.Type == "user" {
 				var texts []string

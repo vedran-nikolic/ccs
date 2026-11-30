@@ -122,6 +122,8 @@ func press(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeyLeft}
 	case "down":
 		return tea.KeyPressMsg{Code: tea.KeyDown}
+	case "tab":
+		return tea.KeyPressMsg{Code: tea.KeyTab}
 	}
 	r := []rune(s)[0]
 	return tea.KeyPressMsg{Code: r, Text: s}
@@ -553,7 +555,7 @@ func TestPreviewPlacement(t *testing.T) {
 				t.Errorf("%s: line wider than the window: %q", what, l)
 			}
 		}
-		if (want != placeNone) != strings.Contains(s, "preview · p hides") {
+		if (want != placeNone) != strings.Contains(s, "preview · tab scrolls · p hides") {
 			t.Errorf("%s: preview heading shown or missing wrongly:\n%s", what, s)
 		}
 		if side := strings.Contains(s, "│"); side != (want == placeRight) {
@@ -601,7 +603,7 @@ func TestPreviewPlacement(t *testing.T) {
 func TestPreviewTailScales(t *testing.T) {
 	var msgs []message
 	for i := range 20 {
-		msgs = append(msgs, message{"user", strings.Repeat(fmt.Sprintf("line %d\n", i), 30)})
+		msgs = append(msgs, message{Who: "user", Text: strings.Repeat(fmt.Sprintf("line %d\n", i), 30)})
 	}
 	short, tall := previewTail(msgs, 40, 11), previewTail(msgs, 40, 48)
 	if len(short) != 11 || len(tall) != 48 {

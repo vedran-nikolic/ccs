@@ -99,16 +99,22 @@ func sessionTitle(s *Session, sel bool) string {
 	return dimStyle.Render("  " + s.Label())
 }
 
-type rowDelegate struct{ height int }
+type rowDelegate struct {
+	height int
+	dim    bool // the preview has the keys: the cursor bar is greyed
+}
 
 func (d rowDelegate) Height() int                       { return d.height }
 func (rowDelegate) Spacing() int                        { return 0 }
 func (rowDelegate) Update(tea.Msg, *list.Model) tea.Cmd { return nil }
 
-func (rowDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
+func (d rowDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
 	sel := index == m.Index()
 	prefix := "  "
-	if sel {
+	switch {
+	case sel && d.dim:
+		prefix = dimStyle.Render("▌") + " "
+	case sel:
 		prefix = cursorStyle.Render("▌") + " "
 	}
 	width := max(m.Width()-2, 0)
@@ -179,7 +185,7 @@ func highlight(text, query string, base lipgloss.Style) string {
 }
 
 func newList(title string, rows int, short, full []key.Binding) list.Model {
-	l := list.New(nil, rowDelegate{rows}, 0, 0)
+	l := list.New(nil, rowDelegate{height: rows}, 0, 0)
 	l.Title = title
 	l.DisableQuitKeybindings() // q, Esc and ←/→ are handled in Update
 	l.Help.Styles = helpStyles
@@ -194,6 +200,7 @@ var (
 	keyOpen    = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open"))
 	keyView    = key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "view"))
 	keyAll     = key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "view in full"))
+	keyRead    = key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "scroll the preview"))
 	keyResume  = key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "resume"))
 	keySearch  = key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "search all"))
 	keyPreview = key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "preview"))
@@ -266,6 +273,24 @@ type model struct {
 	place         placement // where: placeAuto until P or -preview picks a side
 	pvKey         string    // what pvLines was built for
 	pvLines       []string  // its content
+	reading       bool      // Tab gave the preview the keys
+	rd            reader    // what it reads then
+}
+
+// reader is the preview while it has the keys: the whole conversation of the
+// selected session, scrolled with the arrow keys, and so with the mouse wheel,
+// which terminals turn into arrow keys.
+type reader struct {
+	id    string // the session
+	size  int64  // its transcript's size when read; it grows while Claude Code works
+	msgs  []message
+	query string // from a search: marked, and the first message with it shown
+	seek  bool   // still to scroll to that message
+	w     int    // the width lines were wrapped for
+	lines []string
+	of    []int // the message (its N) each line belongs to
+	top   int   // the first line shown
+	end   bool  // kept at the end, so new messages scroll in
 }
 
 // The lists follow what other terminals do: every refreshEvery the session
@@ -337,10 +362,10 @@ func newModel(projects []*Project, startIn string) model {
 			keys(keyOpen, keySearch, keyPreview, keySide, keyRescan, keyQuit)),
 		sessList: newList("", 1,
 			keys(keyView, keyResume, keySearch, keyTag, keyDelete, keyBack),
-			keys(keyView, keyAll, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyRescan, keyQuit)),
+			keys(keyView, keyAll, keyRead, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyRescan, keyQuit)),
 		hitList: newList("", 2,
 			keys(keyView, keyResume, keySearch, keyBack),
-			keys(keyView, keyAll, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyQuit)),
+			keys(keyView, keyAll, keyRead, keyResume, keyCode, keyTag, keyName, keyDelete, keySearch, keyPreview, keySide, keyBack, keyQuit)),
 		preview: true,
 		dark:    true, // until the terminal says otherwise
 	}
@@ -665,6 +690,14 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 			break
 		}
 		m.footer = ""
+		if m.reading {
+			if cmd, done := m.readKey(msg.String()); done {
+				return m, cmd
+			}
+		} else if msg.String() == "tab" {
+			m.startReading()
+			return m, nil
+		}
 		switch msg.String() {
 		case "q":
 			return m, tea.Quit
@@ -699,12 +732,12 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 				return m, nil
 			}
 			if s := m.selectedSession(); s != nil {
-				return m, m.view(s, false)
+				return m, m.view(s, false, 0)
 			}
 			return m, nil
 		case "v":
 			if s := m.selectedSession(); s != nil {
-				return m, m.view(s, true)
+				return m, m.view(s, true, 0)
 			}
 			return m, nil
 		case "left", "h", "backspace":
@@ -889,6 +922,13 @@ func (m *model) layout() {
 // transcript or the window changed.
 func (m *model) syncPreview() {
 	w, h := m.paneSize()
+	if m.reading {
+		if s := m.selectedSession(); s != nil && s.ID == m.rd.id && h > 0 {
+			m.readPreview(s, w, h)
+			return
+		}
+		m.stopReading() // the session or the pane went away
+	}
 	if h <= 0 {
 		m.pvKey, m.pvLines = "", nil
 		return
@@ -921,12 +961,163 @@ func (m *model) syncPreview() {
 	case sessionItem: // how the conversation ended
 		lines = previewTail(tail(it.s.Path, max(12, h)), w, h)
 	case hitItem: // the message that mentions the search text
-		lines = previewMessage(message{it.hit.Who, it.hit.Context}, it.query, w, h)
+		lines = previewMessage(message{Who: it.hit.Who, Text: it.hit.Context}, it.query, w, h)
 	}
 	for i, l := range lines {
 		lines[i] = ansi.Truncate(l, w, "…")
 	}
 	m.pvLines = lines
+}
+
+// ---------------------------------------------------------------- reading in the preview
+
+// startReading gives the preview the keys, on the session under the cursor.
+func (m *model) startReading() {
+	switch {
+	case m.screen == projectsScreen:
+		m.footer = "tab scrolls the preview of a session: open a project first"
+		return
+	case !m.preview:
+		m.footer = "the preview is hidden: p shows it"
+		return
+	case m.paneAt() == placeNone:
+		m.footer = m.noRoom()
+		return
+	}
+	s := m.selectedSession()
+	if s == nil {
+		return
+	}
+	m.reading, m.rd = true, reader{id: s.ID, size: -1, end: true}
+	if it, ok := m.active().SelectedItem().(hitItem); ok {
+		m.rd.query, m.rd.seek = it.query, true
+	}
+	m.dimCursor(true)
+}
+
+// stopReading gives the keys back to the list.
+func (m *model) stopReading() {
+	m.reading, m.rd = false, reader{}
+	m.pvKey = "" // back to how the conversation ended
+	m.dimCursor(false)
+}
+
+func (m *model) dimCursor(dim bool) {
+	m.sessList.SetDelegate(rowDelegate{height: 1, dim: dim})
+	m.hitList.SetDelegate(rowDelegate{height: 2, dim: dim})
+}
+
+// readKey handles a key while the preview has them. done is false for the
+// keys that act on the session as they do from the list.
+func (m *model) readKey(k string) (cmd tea.Cmd, done bool) {
+	_, h := m.paneSize()
+	page := max(h-1, 1)
+	switch k {
+	case "tab", "esc", "left", "h", "backspace":
+		m.stopReading()
+	case "up", "k":
+		m.scroll(-1)
+	case "down", "j":
+		m.scroll(1)
+	case "pgup", "b":
+		m.scroll(-page)
+	case "pgdown", "f", "space", " ":
+		m.scroll(page)
+	case "home", "g":
+		m.scroll(-len(m.rd.lines))
+	case "end", "G":
+		m.scroll(len(m.rd.lines))
+	case "enter", "right", "l", "v": // the full view, at the message on top
+		if s := m.selectedSession(); s != nil {
+			at := 0
+			if m.rd.top < len(m.rd.of) {
+				at = m.rd.of[m.rd.top]
+			}
+			return m.view(s, k == "v", at), true
+		}
+	case "c", "o", "t", "n", "D", "d", "delete", "s", "p", "P", "r", "q":
+		return nil, false
+	}
+	return nil, true
+}
+
+func (m *model) scroll(by int) {
+	_, h := m.paneSize()
+	last := max(len(m.rd.lines)-h, 0)
+	m.rd.top = max(min(m.rd.top+by, last), 0)
+	m.rd.end = m.rd.top == last
+	m.rd.seek = false
+}
+
+// readPreview fills the pane from the whole conversation: read again when
+// the transcript grew, wrapped again when the pane changed width.
+func (m *model) readPreview(s *Session, w, h int) {
+	rd := &m.rd
+	if s.Size != rd.size {
+		rd.msgs, rd.size, rd.w = allMessages(s.Path), s.Size, 0
+	}
+	if w != rd.w {
+		keep := 0 // the message on top stays on top
+		if !rd.end && rd.top < len(rd.of) {
+			keep = rd.of[rd.top]
+		}
+		rd.lines, rd.of = readingLines(rd.msgs, w, rd.query)
+		rd.w = w
+		if rd.seek { // from a search: the first message that mentions it
+			q := strings.ToLower(rd.query)
+			for _, msg := range rd.msgs {
+				if !hidden(msg) && strings.Contains(strings.ToLower(msg.Text), q) {
+					keep = msg.N
+					break
+				}
+			}
+			rd.seek = false
+		}
+		if keep > 0 {
+			rd.end = false
+			for i, n := range rd.of {
+				if n == keep {
+					rd.top = i
+					break
+				}
+			}
+		}
+	}
+	last := max(len(rd.lines)-h, 0)
+	if rd.end {
+		rd.top = last
+	}
+	rd.top = max(min(rd.top, last), 0)
+	rd.end = rd.top == last
+	m.pvKey = ""
+	m.pvLines = rd.lines[rd.top:min(rd.top+h, len(rd.lines))]
+}
+
+// readingLines is every message in full, the way the preview shows them, and
+// for each line the message it belongs to.
+func readingLines(msgs []message, w int, query string) (lines []string, of []int) {
+	for _, msg := range msgs {
+		if hidden(msg) {
+			continue
+		}
+		lines, of = append(lines, speaker(msg.Who)), append(of, msg.N)
+		for _, l := range wrapText(msg.Text, w-2) {
+			if query != "" {
+				l = highlight(l, query, plainStyle)
+			}
+			lines, of = append(lines, "  "+l), append(of, msg.N)
+		}
+	}
+	if len(lines) == 0 {
+		return []string{dimStyle.Render("(no conversation text)")}, []int{0}
+	}
+	return lines, of
+}
+
+// hidden is a message the preview leaves out: command output and the like,
+// not something anyone wrote.
+func hidden(msg message) bool {
+	return strings.HasPrefix(strings.TrimSpace(msg.Text), "<")
 }
 
 func speaker(who string) string {
@@ -965,8 +1156,8 @@ func previewTail(msgs []message, w, h int) []string {
 	var blocks [][]string
 	used := 0
 	for i := len(msgs) - 1; i >= 0 && used < h; i-- {
-		if strings.HasPrefix(strings.TrimSpace(msgs[i].Text), "<") {
-			continue // command output and the like, not something anyone wrote
+		if hidden(msgs[i]) {
+			continue
 		}
 		body := wrapText(msgs[i].Text, w-2)
 		if len(body) > perMessage {
@@ -1017,7 +1208,20 @@ func previewMessage(msg message, query string, w, h int) []string {
 // pvRule is the line that heads the preview: what it is, or what the running
 // session under the cursor is doing, then a rule out to w columns.
 func (m model) pvRule(w int) string {
+	if m.reading { // in the colour of the cursor, which has moved here
+		_, h := m.paneSize()
+		where := "all"
+		if n := len(m.rd.lines); n > h {
+			where = fmt.Sprintf("%d%%", min(m.rd.top+h, n)*100/n)
+		}
+		label := fmt.Sprintf("── %s · ↑↓ pgup pgdn scroll · enter opens here · tab back ", where)
+		rule := label + strings.Repeat("─", max(w-ansi.StringWidth(label), 0))
+		return waitStyle.Render(ansi.Truncate(rule, max(w, 0), ""))
+	}
 	label := "── preview · p hides · P moves "
+	if m.screen != projectsScreen {
+		label = "── preview · tab scrolls · p hides · P moves "
+	}
 	if s := m.selectedSession(); s != nil && s.LivePID != 0 {
 		state := s.LiveStatus
 		if s.LiveStatus == "waiting" && s.LiveWaiting != "" {
@@ -1026,7 +1230,7 @@ func (m model) pvRule(w int) string {
 		if state == "" {
 			state = "open"
 		}
-		label = fmt.Sprintf("── running: %s (pid %d) · p hides · P moves ", state, s.LivePID)
+		label = fmt.Sprintf("── running: %s (pid %d) · tab scrolls · p hides · P moves ", state, s.LivePID)
 	}
 	rule := label + strings.Repeat("─", max(w-ansi.StringWidth(label), 0))
 	return dimStyle.Render(ansi.Truncate(rule, max(w, 0), ""))
@@ -1087,15 +1291,16 @@ func (m model) View() tea.View {
 // ---------------------------------------------------------------- actions
 
 // view opens the conversation in less, drawn the way Claude Code shows it
-// (see Transcript); verbose shows tool output and thinking in full. From the
-// search results it opens at the first message that mentions the search text.
-func (m *model) view(s *Session, verbose bool) tea.Cmd {
+// (see Transcript); verbose shows tool output and thinking in full. It opens
+// at message at when that is not 0, from the search results at the first
+// message that mentions the search text, and otherwise at the start.
+func (m *model) view(s *Session, verbose bool, at int) tea.Cmd {
 	less, err := exec.LookPath("less")
 	if err != nil {
 		m.footer = "cannot view: less is not on PATH"
 		return nil
 	}
-	o := viewOpts{width: m.width - 1, dark: m.dark, verbose: verbose}
+	o := viewOpts{width: m.width - 1, dark: m.dark, verbose: verbose, at: at}
 	if m.screen == resultsScreen {
 		o.query = m.query
 	}

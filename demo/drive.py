@@ -96,6 +96,14 @@ key(DOWN, 0.9); key(DOWN, 0.7); key("k", 0.5); key("k", 0.9)
 key(ENTER, 2.2)
 key(DOWN, 1.3); key(DOWN, 1.3); key("k", 0.4); key("k", 0.8)
 
+# tab gives the preview the keys: scroll back through the conversation, as
+# the mouse wheel would, then tab back to the list
+key("\t", 1.4)
+for _ in range(8):
+    key("k", 0.22)
+time.sleep(1.2)
+key("\t", 1.0)
+
 # read the top session the way Claude Code shows it, then come back
 key(ENTER, 2.4)
 for _ in range(14):

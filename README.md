@@ -63,6 +63,7 @@ session it was on, and a filter stays applied.
 | Enter / → / l | open the project | read it in `less`, drawn as Claude Code shows it; from a search, at the mention |
 | `v` | | the same, with tool output and Claude's thinking in full |
 | `s` | search the text of all sessions | search the text of all sessions |
+| Tab | | scroll the preview: the keys go to it until Tab again |
 | `p` | show or hide the preview | show or hide the preview |
 | `P` | move the preview: beside the list or under it | the same |
 | `c` | | resume in Claude Code (`claude --resume <id>`, in the session's directory) |
@@ -135,6 +136,16 @@ there, and `-preview=right` or `-preview=bottom` starts that way.
 
 The pane is filled from the newest message back: each message gets up to a
 third of it, and the oldest one shown takes whatever room is left.
+
+Tab gives the preview the keys, to read the selected session in it. The pane
+then holds the whole conversation, every message in full, starting at the end
+(from a search, at the first message that mentions it). ↑ ↓ or j k scroll a
+line, PgUp PgDn or b f a page, g G go to the start or the end, and the mouse
+wheel scrolls it too, as terminals send it as arrow keys. Its top line turns
+magenta and says how far down you are, and the list's cursor greys out. Enter
+opens the full view at the message on top of the pane, `v` the same in full,
+and `c`, `o`, `t`, `n` and `D` work as from the list. Tab, Esc or ← give the
+keys back. At the end, new messages from a running session scroll in.
 
 `p` hides and shows it, and `-preview=off` (or `-no-preview`) starts without
 it. A window too small goes without: under 20 lines for the pane below, under

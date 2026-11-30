@@ -165,3 +165,35 @@ func TestTranscriptHit(t *testing.T) {
 		t.Errorf("wrapped query: hitNth %d, hitLine %d", r.hitNth, r.hitLine)
 	}
 }
+
+// Enter from the reading preview opens the full view at the message on top
+// of the pane: both must count messages alike.
+func TestTranscriptAt(t *testing.T) {
+	s := transcriptSession(t)
+	msgs := allMessages(s.Path)
+	want := map[string]string{
+		"fix the **login** bug": "> fix the **login** bug",
+		"I'll look at":          "⏺ I'll look at auth.go.",
+		"<bash-input>":          "! ls",
+		"Fixed the login":       "⏺ Fixed the login, see above.",
+	}
+	for _, msg := range msgs {
+		for prefix, line := range want {
+			if !strings.HasPrefix(msg.Text, prefix) {
+				continue
+			}
+			r, err := s.Transcript(viewOpts{width: 100, at: msg.N, query: "login"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(plain(r), "\n")
+			if r.hitNth != 0 || r.hitLine < 1 || !strings.HasPrefix(lines[r.hitLine-1], line) {
+				t.Errorf("message %d (%q): opens at line %d, %q", msg.N, prefix, r.hitLine, lines[max(r.hitLine-1, 0)])
+			}
+			delete(want, prefix)
+		}
+	}
+	if len(want) > 0 {
+		t.Errorf("allMessages missed %v", want)
+	}
+}

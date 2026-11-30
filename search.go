@@ -23,6 +23,24 @@ type Hit struct {
 type message struct {
 	Who  string // "user" or "assistant"
 	Text string
+	N    int // its place among the messages of the session, from 1; 0 when not counted
+}
+
+// allMessages returns every conversation message of a transcript, numbered
+// the way Transcript counts them for viewOpts.at.
+func allMessages(path string) []message {
+	var msgs []message
+	_ = eachLine(path, func(line []byte) bool {
+		if bytes.HasPrefix(line, skipPrefix) {
+			return true
+		}
+		if m, ok := messageOf(line); ok {
+			m.N = len(msgs) + 1
+			msgs = append(msgs, m)
+		}
+		return true
+	})
+	return msgs
 }
 
 // messageOf returns the conversation text of a transcript line, the same
@@ -33,7 +51,7 @@ func messageOf(line []byte) (message, bool) {
 		return message{}, false
 	}
 	t := r.text()
-	return message{r.Type, t}, t != ""
+	return message{Who: r.Type, Text: t}, t != ""
 }
 
 // searchAll looks for query, ignoring case, in the text of every transcript.
