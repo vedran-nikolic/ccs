@@ -70,7 +70,7 @@ func testReading(t *testing.T, claudeView bool) {
 
 	m = send(t, m, press("tab"))
 	s := screenText(m)
-	if !m.reading || !strings.Contains(s, "── 100% · ↑↓ pgup pgdn scroll · enter opens here · tab back") {
+	if !m.reading || !strings.Contains(s, "── 100% ─") || !strings.Contains(s, "tab back to the list") {
 		t.Fatalf("tab should give the preview the keys, at the end:\n%s", s)
 	}
 	if !strings.Contains(s, "second line of 29") || strings.Contains(s, "message 1\n") {

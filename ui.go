@@ -65,11 +65,16 @@ type hitItem struct {
 	p     *Project
 	hit   Hit
 	query string
+	tools bool // tool output was searched too
 }
 
 func (i projectItem) FilterValue() string { return i.p.Name() }
 func (i sessionItem) FilterValue() string {
-	return i.s.Title + " " + i.s.FirstPrompt + " " + i.s.ID
+	v := i.s.Title + " " + i.s.FirstPrompt + " " + i.s.ID
+	if i.s.Empty() {
+		v += " (empty)" // so /(empty) lists them
+	}
+	return v
 }
 func (i hitItem) FilterValue() string {
 	return i.s.Label() + " " + i.p.Name() + " " + i.s.ID
@@ -90,6 +95,13 @@ func liveDot(live bool, status string) string {
 }
 
 func sessionTitle(s *Session, sel bool) string {
+	if s.Empty() { // nothing said: one to clear out
+		t := "empty"
+		if s.Title != "" {
+			t = s.Title + " · empty"
+		}
+		return dimStyle.Italic(true).Render("∅ " + t)
+	}
 	switch s.Kind {
 	case Renamed:
 		return renamedStyle.Bold(sel).Render("✎ " + s.Title)
@@ -286,11 +298,15 @@ type model struct {
 	footer   string
 	gen      int // bumped by every delete, so a scan started before it is dropped
 
-	asking    bool   // typing a search in the bottom line
-	input     string // what has been typed
-	searching bool
-	query     string // the search the results are for
-	from      screen // where the search was started, for going back
+	asking      bool   // typing a search in the bottom line
+	input       string // what has been typed
+	searching   bool
+	searchHere  bool     // the next search looks in one project only
+	searchTools bool     // and in tool calls and output too
+	query       string   // the search the results are for
+	queryIn     *Project // the project those results are limited to, or nil
+	queryTools  bool     // they include tool calls and output
+	from        screen   // where the search was started, for going back
 
 	width, height int
 	dark          bool                // the terminal's background, for the colours of the viewer
@@ -312,6 +328,7 @@ type reader struct {
 	size       int64  // its transcript's size when read; it grows while Claude Code works
 	msgs       []message
 	query      string // from a search: marked, and the first message with it shown
+	tools      bool   // that search took in tool output
 	seek       bool   // still to scroll to that message
 	w          int    // the width lines were wrapped for
 	claudeView bool   // and the style they were drawn in
@@ -352,6 +369,8 @@ type searchDoneMsg struct {
 	hits  []Hit
 	total int // sessions looked at
 	took  time.Duration
+	in    *Project // the project it was limited to, or nil
+	tools bool     // tool calls and output were searched too
 }
 
 // scan reads the sessions in the background. The periodic one reuses what is
@@ -369,17 +388,52 @@ func (m *model) scan(manual bool) tea.Cmd {
 }
 
 func (m *model) search(query string) tea.Cmd {
+	in, tools := m.searchScope(), m.searchTools
 	paths := map[string]string{}
 	for _, p := range m.projects {
+		if in != nil && p != in {
+			continue
+		}
 		for _, s := range p.Sessions {
 			paths[s.ID] = s.Path
 		}
 	}
 	return func() tea.Msg {
 		start := time.Now()
-		hits := searchAll(paths, query)
-		return searchDoneMsg{query, hits, len(paths), time.Since(start)}
+		hits := searchAll(paths, query, tools)
+		return searchDoneMsg{query, hits, len(paths), time.Since(start), in, tools}
 	}
+}
+
+// searchScope is the project a search looks in, when it is limited to one:
+// the one open, or under the cursor, or the one the results are from.
+func (m *model) searchScope() *Project {
+	if !m.searchHere {
+		return nil
+	}
+	switch m.screen {
+	case projectsScreen:
+		if it, ok := m.projList.SelectedItem().(projectItem); ok {
+			return it.p
+		}
+	case resultsScreen:
+		if m.queryIn != nil {
+			return m.queryIn
+		}
+	}
+	return m.cur
+}
+
+// searchWhat says what a search looks through.
+func searchWhat(in *Project, tools bool) string {
+	what := "all sessions"
+	if in != nil {
+		what = in.Name()
+	}
+	if tools {
+		what += " and tool output"
+	}
+	return what
 }
 
 func newModel(projects []*Project, startIn string) model {
@@ -447,7 +501,7 @@ func (m *model) setHits(hits []Hit) tea.Cmd {
 	for _, p := range m.projects {
 		for _, s := range p.Sessions {
 			if h, ok := byID[s.ID]; ok {
-				items = append(items, hitItem{s, p, h, m.query})
+				items = append(items, hitItem{s, p, h, m.query, m.queryTools})
 			}
 		}
 	}
@@ -677,13 +731,26 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 		m.searching = false
 		if len(msg.hits) == 0 {
 			m.footer = fmt.Sprintf("no session mentions “%s”", msg.query)
+			if msg.in != nil {
+				m.footer += " in " + msg.in.Name()
+			}
+			if msg.tools {
+				m.footer += ", tool output included"
+			}
 			return m, nil
 		}
 		if m.screen != resultsScreen {
 			m.from = m.screen
 		}
 		m.query, m.screen = msg.query, resultsScreen
+		m.queryIn, m.queryTools = msg.in, msg.tools
 		m.hitList.Title = "Search: " + msg.query
+		if msg.in != nil {
+			m.hitList.Title += " · in " + msg.in.Name()
+		}
+		if msg.tools {
+			m.hitList.Title += " · with tool output"
+		}
 		m.hitList.ResetFilter()
 		cmd := m.setHits(msg.hits)
 		m.hitList.Select(0)
@@ -835,6 +902,10 @@ func (m model) typeSearch(msg tea.KeyPressMsg) (model, tea.Cmd) {
 			m.searching = true
 			return m, m.search(q)
 		}
+	case "ctrl+p": // this project only, or all of them
+		m.searchHere = !m.searchHere
+	case "ctrl+t": // tool calls and their output too, or only the conversation
+		m.searchTools = !m.searchTools
 	default:
 		m.input = editLine(m.input, msg)
 	}
@@ -948,11 +1019,34 @@ func (m *model) layout() {
 	case placeBottom:
 		h -= m.bottomHeight()
 	}
+	if m.reading { // the list's own hints give way to the preview's, drawn under it
+		h--
+	}
 	for _, l := range []*list.Model{&m.projList, &m.sessList, &m.hitList} {
+		l.SetShowHelp(!m.reading)
 		if l.Width() != w || l.Height() != h {
 			l.SetSize(w, h)
 		}
 	}
+}
+
+// The keys while the preview has them, for the hints under the list.
+var readKeys = []key.Binding{
+	key.NewBinding(key.WithKeys("up"), key.WithHelp("↑↓/jk", "scroll")),
+	key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "back to the list")), // the way out, before the hints get cut
+	key.NewBinding(key.WithKeys("pgup"), key.WithHelp("pgup/pgdn", "page")),
+	key.NewBinding(key.WithKeys("g"), key.WithHelp("g/G", "start/end")),
+	key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "open here")),
+	key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "in full")),
+	key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "style")),
+	key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "resume")),
+}
+
+func readHelp(w int) string {
+	h := help.New()
+	h.Styles = helpStyles
+	h.SetWidth(max(w-2, 0))
+	return "  " + h.ShortHelpView(readKeys)
 }
 
 // syncPreview rebuilds the preview when the row under the cursor, its
@@ -997,13 +1091,13 @@ func (m *model) syncPreview() {
 		}
 	case sessionItem: // how the conversation ended
 		if m.claudeView {
-			lines = lastLines(m.drawing(it.s, w, "", false).lines, h)
+			lines = lastLines(m.drawing(it.s, w, "", false, false).lines, h)
 		} else {
 			lines = previewTail(tail(it.s.Path, max(12, h)), w, h)
 		}
 	case hitItem: // the message that mentions the search text
 		if m.claudeView {
-			r := m.drawing(it.s, w, it.query, true)
+			r := m.drawing(it.s, w, it.query, true, it.tools)
 			if top := hitTop(r, it.query, h); top >= 0 {
 				lines = r.lines[top:min(top+h, len(r.lines))]
 			} else {
@@ -1040,7 +1134,7 @@ func (m *model) startReading() {
 	}
 	m.reading, m.rd = true, reader{id: s.ID, size: -1, end: true}
 	if it, ok := m.active().SelectedItem().(hitItem); ok {
-		m.rd.query, m.rd.seek = it.query, true
+		m.rd.query, m.rd.seek, m.rd.tools = it.query, true, it.tools
 	}
 	m.dimCursor(true)
 }
@@ -1110,7 +1204,7 @@ func (m *model) readPreview(s *Session, w, h int) {
 		}
 		seekTo := -1 // from a search: the first message that mentions it
 		if m.claudeView {
-			r := m.drawing(s, w, rd.query, true)
+			r := m.drawing(s, w, rd.query, true, rd.tools)
 			rd.lines, rd.of, rd.msgs = r.lines, r.of, nil
 			if rd.seek {
 				seekTo = hitTop(r, rd.query, h)
@@ -1158,12 +1252,12 @@ func (m *model) readPreview(s *Session, w, h int) {
 // only its end, which reads just the end of the transcript. With a query its
 // mentions are marked. Drawings are kept until the transcript, the pane width
 // or the terminal's background change, so moving the cursor back is free.
-func (m *model) drawing(s *Session, w int, query string, whole bool) rendered {
-	key := fmt.Sprint(s.Path, s.Size, w, m.dark, query, whole)
+func (m *model) drawing(s *Session, w int, query string, whole, tools bool) rendered {
+	key := fmt.Sprint(s.Path, s.Size, w, m.dark, query, whole, tools)
 	if r, ok := m.drawings[key]; ok {
 		return r
 	}
-	o := viewOpts{width: w, dark: m.dark, bare: true, query: query}
+	o := viewOpts{width: w, dark: m.dark, bare: true, query: query, tools: tools, verbose: tools}
 	var r rendered
 	for _, span := range []int64{256 << 10, 4 << 20, 0} { // tool output can fill the end
 		if o.from = 0; !whole && span > 0 {
@@ -1246,8 +1340,11 @@ func hidden(msg message) bool {
 }
 
 func speaker(who string) string {
-	if who == "assistant" {
+	switch who {
+	case "assistant":
 		return claudeStyle.Render("Claude")
+	case "tool":
+		return dimStyle.Bold(true).Render("Tool")
 	}
 	return youStyle.Render("You")
 }
@@ -1339,34 +1436,50 @@ func (m model) pvRule(w int) string {
 		if n := len(m.rd.lines); n > h {
 			where = fmt.Sprintf("%d%%", min(m.rd.top+h, n)*100/n)
 		}
-		label := fmt.Sprintf("── %s · ↑↓ pgup pgdn scroll · enter opens here · tab back ", where)
+		label := "── " + where + " " // the keys are in the hints under the list
+		if s := m.selectedSession(); s != nil && s.Stats() != "" {
+			label = "── " + where + " · " + s.Stats() + " "
+		}
 		rule := label + strings.Repeat("─", max(w-ansi.StringWidth(label), 0))
 		return waitStyle.Render(ansi.Truncate(rule, max(w, 0), ""))
 	}
-	label := "── preview · p hides · P moves "
+	parts := []string{"preview"}
+	s := m.selectedSession()
 	switch {
-	case m.screen == projectsScreen:
-	case m.claudeView:
-		label = "── preview · m text · tab scrolls · p hides · P moves "
-	default:
-		label = "── preview as text · m Claude Code · tab scrolls · p hides · P moves "
-	}
-	if s := m.selectedSession(); s != nil && s.LivePID != 0 {
+	case s != nil && s.LivePID != 0:
 		state := s.LiveStatus
 		if s.LiveStatus == "waiting" && s.LiveWaiting != "" {
-			state = "waiting for " + s.LiveWaiting
+			state = "waiting for " + oneLine(s.LiveWaiting)
 		}
 		if state == "" {
 			state = "open"
 		}
-		label = fmt.Sprintf("── running: %s (pid %d) · tab scrolls · p hides · P moves ", state, s.LivePID)
+		parts[0] = fmt.Sprintf("running: %s (pid %d)", state, s.LivePID)
+	case s != nil && !m.claudeView:
+		parts[0] = "preview as text"
 	}
+	if s != nil { // the session's numbers come before the keys, which are cut first
+		if st := s.Stats(); st != "" {
+			parts = append(parts, st)
+		}
+		if m.claudeView {
+			parts = append(parts, "m text")
+		} else {
+			parts = append(parts, "m Claude Code")
+		}
+		parts = append(parts, "tab scrolls")
+	}
+	parts = append(parts, "p hides", "P moves")
+	label := "── " + strings.Join(parts, " · ") + " "
 	rule := label + strings.Repeat("─", max(w-ansi.StringWidth(label), 0))
 	return dimStyle.Render(ansi.Truncate(rule, max(w, 0), ""))
 }
 
 func (m model) View() tea.View {
 	body := m.active().View()
+	if m.reading {
+		body += "\n" + readHelp(m.active().Width())
+	}
 	switch m.paneAt() {
 	case placeBottom:
 		body += "\n  " + m.pvRule(m.width-2)
@@ -1404,8 +1517,15 @@ func (m model) View() tea.View {
 		foot = warnStyle.Render(fmt.Sprintf("Delete %s “%s”? This cannot be undone. [y/N] ",
 			m.confirm.ID[:8], ansi.Truncate(m.confirm.Label(), 50, "…")))
 	case m.asking:
-		foot = boldStyle.Render("Search all sessions: ") + m.input + cursorStyle.Render("▌") +
-			dimStyle.Render("  enter searches · esc cancels")
+		here, tools := "this project", "tool output too"
+		if m.searchHere {
+			here = "all projects"
+		}
+		if m.searchTools {
+			tools = "conversation only"
+		}
+		foot = boldStyle.Render("Search "+searchWhat(m.searchScope(), m.searchTools)+": ") + m.input +
+			cursorStyle.Render("▌") + dimStyle.Render("  ctrl+p "+here+" · ctrl+t "+tools+" · enter searches · esc cancels")
 	case m.naming != nil:
 		foot = boldStyle.Render("Rename "+m.naming.ID[:8]+": ") + m.input + cursorStyle.Render("▌") +
 			dimStyle.Render("  enter renames · esc cancels · ctrl+u clears")
@@ -1431,7 +1551,8 @@ func (m *model) view(s *Session, verbose bool, at int) tea.Cmd {
 	}
 	o := viewOpts{width: m.width - 1, dark: m.dark, verbose: verbose, at: at}
 	if m.screen == resultsScreen {
-		o.query = m.query
+		o.query, o.tools = m.query, m.queryTools
+		o.verbose = o.verbose || m.queryTools // a match in tool output must not be cut
 	}
 	r, err := s.Transcript(o)
 	if err != nil {

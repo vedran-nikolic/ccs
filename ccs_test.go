@@ -125,6 +125,9 @@ func press(s string) tea.KeyPressMsg {
 	case "tab":
 		return tea.KeyPressMsg{Code: tea.KeyTab}
 	}
+	if k, ok := strings.CutPrefix(s, "ctrl+"); ok {
+		return tea.KeyPressMsg{Code: []rune(k)[0], Mod: tea.ModCtrl}
+	}
 	r := []rune(s)[0]
 	return tea.KeyPressMsg{Code: r, Text: s}
 }
@@ -422,7 +425,7 @@ func TestSearch(t *testing.T) {
 	}
 	ids := func(q string) string {
 		var got []string
-		for _, h := range searchAll(paths, q) {
+		for _, h := range searchAll(paths, q, false) {
 			got = append(got, h.ID[:1])
 		}
 		sort.Strings(got)
@@ -441,7 +444,7 @@ func TestSearch(t *testing.T) {
 			t.Errorf("search %q found sessions %q, want %q", q, got, want)
 		}
 	}
-	h := searchAll(paths, "login")
+	h := searchAll(paths, "login", false)
 	if len(h) != 1 || h[0].Count != 1 || h[0].Who != "user" || h[0].Context != "fix the login bug" {
 		t.Errorf("hit should carry who said it and the text around it: %+v", h)
 	}

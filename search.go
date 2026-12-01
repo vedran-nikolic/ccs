@@ -16,7 +16,7 @@ import (
 type Hit struct {
 	ID      string
 	Count   int    // messages that mention it
-	Who     string // who wrote the first of them: "user" or "assistant"
+	Who     string // who wrote the first of them: "user", "assistant", or "tool" for a call or its output
 	Context string // the text around the first mention
 }
 
@@ -44,19 +44,27 @@ func allMessages(path string) []message {
 }
 
 // messageOf returns the conversation text of a transcript line, the same
-// selection Markdown shows: no tool calls, tool results or meta records.
+// selection Markdown shows: what you and Claude wrote, prompts typed while
+// Claude was working included; no tool calls, tool results or meta records.
 func messageOf(line []byte) (message, bool) {
 	var r record
-	if json.Unmarshal(line, &r) != nil || r.IsMeta || (r.Type != "user" && r.Type != "assistant") {
+	if json.Unmarshal(line, &r) != nil {
+		return message{}, false
+	}
+	if q := r.queued(); q != "" {
+		return message{Who: "user", Text: q}, true
+	}
+	if r.IsMeta || (r.Type != "user" && r.Type != "assistant") {
 		return message{}, false
 	}
 	t := r.text()
 	return message{Who: r.Type, Text: t}, t != ""
 }
 
-// searchAll looks for query, ignoring case, in the text of every transcript.
-// paths maps session id to transcript.
-func searchAll(paths map[string]string, query string) []Hit {
+// searchAll looks for query, ignoring case, in the text of every transcript,
+// and with tools in tool calls and their output too. paths maps session id to
+// transcript.
+func searchAll(paths map[string]string, query string, tools bool) []Hit {
 	var (
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -70,7 +78,7 @@ func searchAll(paths map[string]string, query string) []Hit {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if h := searchSession(path, q); h.Count > 0 {
+			if h := searchSession(path, q, tools); h.Count > 0 {
 				h.ID = id
 				mu.Lock()
 				hits = append(hits, h)
@@ -82,7 +90,7 @@ func searchAll(paths map[string]string, query string) []Hit {
 	return hits
 }
 
-func searchSession(path, q string) Hit {
+func searchSession(path, q string, tools bool) Hit {
 	var h Hit
 	// Most of a transcript is tool output. Text is stored as it was typed
 	// unless it needs JSON escaping, so a line that does not contain the query
@@ -93,20 +101,46 @@ func searchSession(path, q string) Hit {
 		if prefilter && !containsFold(line, raw) {
 			return true
 		}
-		m, ok := messageOf(line)
-		if !ok {
-			return true
+		if m, ok := messageOf(line); ok {
+			if i := strings.Index(strings.ToLower(m.Text), q); i >= 0 {
+				if h.Count++; h.Count == 1 {
+					h.Who, h.Context = m.Who, around(m.Text, i, len(q))
+				}
+				return true
+			}
 		}
-		i := strings.Index(strings.ToLower(m.Text), q)
-		if i < 0 {
-			return true
-		}
-		if h.Count++; h.Count == 1 {
-			h.Who, h.Context = m.Who, around(m.Text, i, len(q))
+		if tools {
+			for _, t := range toolTexts(line) {
+				if i := strings.Index(strings.ToLower(t), q); i >= 0 {
+					if h.Count++; h.Count == 1 {
+						h.Who, h.Context = "tool", around(t, i, len(q))
+					}
+					break
+				}
+			}
 		}
 		return true
 	})
 	return h
+}
+
+// toolTexts are the tool calls and tool output in a transcript line: what a
+// call was given, and what came back.
+func toolTexts(line []byte) []string {
+	var r record
+	if json.Unmarshal(line, &r) != nil || (r.Type != "user" && r.Type != "assistant") {
+		return nil
+	}
+	var out []string
+	for _, p := range parts(r.Message.Content) {
+		switch p.Type {
+		case "tool_use":
+			out = append(out, inputText(p.Input))
+		case "tool_result":
+			out = append(out, resultText(p.Content))
+		}
+	}
+	return out
 }
 
 // containsFold is bytes.Contains ignoring case, for a lower-case needle. It

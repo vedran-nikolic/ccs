@@ -84,7 +84,8 @@ shows the most used ones.
 While a `/` filter is being typed, every key goes into it: Enter keeps the
 filter and goes back to the list, Esc drops it. In the search prompt that
 `s` opens, Enter searches, Esc cancels, Backspace deletes a character, Ctrl+U
-clears the line, and pasted text goes in as one line.
+clears the line, Ctrl+P and Ctrl+T set what is searched (see
+[Search](#search)), and pasted text goes in as one line.
 
 At the rename prompt that `n` opens, the current title is already typed in:
 Enter renames, Esc cancels, Backspace deletes a character, Ctrl+W a word and
@@ -103,7 +104,18 @@ Claude wrote it, ignoring case. Each result shows how many messages mention it
 and the text around the first one. Enter opens the conversation at that
 mention, and `c`, `o` and `D` work as in a session list. Esc goes back.
 
-Tool calls and tool output are not searched, only the conversation itself.
+Two keys in the search prompt change what it looks through, and the prompt
+says what that is:
+
+- Ctrl+P: only the project you are in, or the one under the cursor on the
+  project list. Again for every project.
+- Ctrl+T: tool calls and their output too, such as the commands Claude ran and
+  what they printed, for "which session ran that migration?". A result found
+  there is marked Tool, and Enter opens the full view, so the match is not cut
+  from the output.
+
+Both stay as you set them for the next search. The results' title says when
+they were limited to a project or took in tool output.
 
 ## Open sessions and renaming
 
@@ -156,7 +168,8 @@ then holds the whole conversation, every message in full, starting at the end
 (from a search, at the first message that mentions it). ↑ ↓ or j k scroll a
 line, PgUp PgDn or b f a page, g G go to the start or the end, and the mouse
 wheel scrolls it too, as terminals send it as arrow keys. Its top line turns
-magenta and says how far down you are, and the list's cursor greys out. Enter
+magenta and says how far down you are, the list's cursor greys out, and the
+key hints under the list become the preview's. Enter
 opens the full view at the message on top of the pane, `v` the same in full,
 and `c`, `o`, `t`, `n` and `D` work as from the list. Tab, Esc or ← give the
 keys back. At the end, new messages from a running session scroll in.
@@ -187,6 +200,9 @@ size and title:
   record wins; one equal to the AI title is shown as the AI title)
 - plain: the AI-generated title (`ai-title` record)
 - dimmed: neither, so the first prompt is shown instead
+- `∅ empty`: nothing was said in it, no prompt and no reply, only commands
+  such as `/mcp`, or a session opened and left. These are the ones to clear
+  out with `D`, and `/(empty)` lists only them.
 
 A `●` marks a session a running Claude Code process has open, and a project
 containing one. Its colour says what that process is doing:
@@ -199,10 +215,16 @@ The preview's top line says the same in words. This comes from
 `~/.claude/sessions/<pid>.json`, with the pid checked for liveness. `c`, `D`, `t`
 and `n` all refuse a running session.
 
+For any session, the preview's top line also says what it took: the model of
+its latest reply, the tokens of all replies (input, cache reads and writes
+included, and output) and how long Claude worked, the sum of its turns. For
+example `Opus 5.5 · 33.3M in · 95.3k out · worked 1h 3m`.
+
 `c` hands the terminal to Claude Code; ccs is back when you exit it.
 
 The markdown that `o` writes has a heading per message with user and
-assistant text only. Tool calls, tool results and meta records are left out.
+assistant text only, prompts typed while Claude was working included. Tool
+calls, tool results and meta records are left out.
 
 ## Reading a session
 
@@ -222,6 +244,12 @@ Long tool output is cut to its first lines, with `… +N lines` for the rest.
 `v` opens the same view with nothing cut: every line of tool output, Claude's
 thinking where the transcript kept it (mostly it keeps only a signature), and
 the summary a compaction left. This is what ctrl+o shows in Claude Code.
+
+`v` also shows what each subagent did. Under an Agent call, or a skill that
+ran in a subagent of its own, comes the subagent's own conversation behind a
+bar: the prompt it was given, its tool calls and its answer. Claude Code keeps
+these beside the session, in `<uuid>/subagents/`. Without `v` the call shows
+only its `Done (…)` line.
 
 The colours follow your terminal: shading for a dark or a light background,
 and fewer colours, or none with `NO_COLOR`, where the terminal has fewer. The

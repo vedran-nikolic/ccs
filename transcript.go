@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/color"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -31,13 +32,15 @@ import (
 // anything it does not know shows up in a plain, generic form.
 
 type viewOpts struct {
-	width   int
-	dark    bool   // the terminal has a dark background
-	verbose bool   // tool output, thinking and the like in full, as ctrl+o shows them
-	query   string // a search: report where the first message that mentions it is
-	at      int    // or open at this message, numbered as allMessages does
-	bare    bool   // no title and id at the top: for the preview pane
-	from    int64  // start reading here, at the next whole line: the end of a long transcript
+	width     int
+	dark      bool   // the terminal has a dark background
+	verbose   bool   // tool output, thinking and the like in full, as ctrl+o shows them
+	query     string // a search: report where the first message that mentions it is
+	at        int    // or open at this message, numbered as allMessages does
+	bare      bool   // no title and id at the top: for the preview pane
+	from      int64  // start reading here, at the next whole line: the end of a long transcript
+	tools     bool   // the query is looked for in tool calls and their output too
+	sidechain bool   // draw sidechain records: the transcript is a subagent's own
 }
 
 // rendered is a transcript ready for the pager.
@@ -62,6 +65,7 @@ func (s *Session) Transcript(o viewOpts) (rendered, error) {
 		return rendered{}, err
 	}
 	v := newTView(o, s.Cwd)
+	v.dir = strings.TrimSuffix(s.Path, ".jsonl")
 
 	var out []string
 	var of []int
@@ -72,23 +76,11 @@ func (s *Session) Transcript(o viewOpts) (rendered, error) {
 		}
 		of = []int{0, 0}
 	}
-	hitStart := -1
-	for i, it := range items {
-		ls := v.render(it)
-		if len(ls) == 0 {
-			continue
-		}
-		if !attached(it) && (len(out) > 0 || !o.bare) {
-			out, of = append(out, ""), append(of, ords[i])
-		}
-		if hitAt >= 0 && i >= hitAt && hitStart < 0 {
-			hitStart = len(out)
-		}
-		for range ls {
-			of = append(of, ords[i])
-		}
-		out = append(out, ls...)
+	body, bodyOf, hitStart := v.drawItems(items, ords, hitAt, !o.bare)
+	if hitStart >= 0 {
+		hitStart += len(out)
 	}
+	out, of = append(out, body...), append(of, bodyOf...)
 	if !o.bare {
 		out, of = append(out, ""), append(of, 0)
 	}
@@ -113,6 +105,54 @@ func (s *Session) Transcript(o viewOpts) (rendered, error) {
 		r.hitLine = hitStart + 1
 	}
 	return r, nil
+}
+
+// drawItems draws collected items, with a blank line before each that stands
+// on its own (also the first, with lead), and for each line the message it
+// belongs to. start is the first line of item hitAt, or of the first drawn
+// after it, or -1.
+func (v *tview) drawItems(items []any, ords []int, hitAt int, lead bool) (out []string, of []int, start int) {
+	start = -1
+	for i, it := range items {
+		ls := v.render(it)
+		if len(ls) == 0 {
+			continue
+		}
+		if !attached(it) && (len(out) > 0 || lead) {
+			out, of = append(out, ""), append(of, ords[i])
+		}
+		if hitAt >= 0 && i >= hitAt && start < 0 {
+			start = len(out)
+		}
+		for range ls {
+			of = append(of, ords[i])
+		}
+		out = append(out, ls...)
+	}
+	return out, of, start
+}
+
+// subagent draws what the subagent of an Agent call did, from the transcript
+// Claude Code keeps beside the session's, behind a bar. Nothing when that
+// transcript is gone, or two subagents deep.
+func (v *tview) subagent(agentID string) []string {
+	if agentID == "" || v.dir == "" || v.depth >= 2 || strings.ContainsAny(agentID, "/\\") {
+		return nil
+	}
+	path := filepath.Join(v.dir, "subagents", "agent-"+agentID+".jsonl")
+	o := viewOpts{width: v.w - 7, dark: v.o.dark, verbose: true, sidechain: true}
+	items, ords, _, err := collect(path, o)
+	if err != nil || len(items) == 0 {
+		return nil
+	}
+	sub := newTView(o, v.cwd)
+	sub.dir, sub.depth = v.dir, v.depth+1 // its own subagents sit in the same folder
+	lines, _, _ := sub.drawItems(items, ords, -1, false)
+	bar := dimStyle.Render("│")
+	for i, l := range lines {
+		lines[i] = bar + " " + l
+	}
+	return lines
 }
 
 // ---------------------------------------------------------------- reading
@@ -147,6 +187,7 @@ type toolCall struct {
 	id, name string
 	input    json.RawMessage
 	res      *toolResult
+	item     int // its place among the items
 }
 
 type toolResult struct {
@@ -336,8 +377,10 @@ func collect(path string, o viewOpts) (items []any, ords []int, hitAt int, err e
 			return true
 		}
 		var ps []tpart
-		if (r.Type == "user" || r.Type == "assistant") && !r.IsMeta {
-			// Messages are counted and searched as messageOf selects them.
+		// Messages are counted and searched as messageOf selects them.
+		message := ""
+		switch a := r.Attachment; {
+		case (r.Type == "user" || r.Type == "assistant") && !r.IsMeta:
 			ps = parts(r.Message.Content)
 			var texts []string
 			for _, p := range ps {
@@ -345,14 +388,17 @@ func collect(path string, o viewOpts) (items []any, ords []int, hitAt int, err e
 					texts = append(texts, p.Text)
 				}
 			}
-			if text := strings.Join(texts, "\n"); text != "" {
-				n++
-				if hitAt < 0 && (n == o.at || q != "" && strings.Contains(strings.ToLower(text), q)) {
-					hitAt = len(items)
-				}
+			message = strings.Join(texts, "\n")
+		case r.Type == "attachment" && a.Type == "queued_command" && (a.CommandMode == "" || a.CommandMode == "prompt"):
+			message = a.Prompt
+		}
+		if message != "" {
+			n++
+			if hitAt < 0 && (n == o.at || q != "" && strings.Contains(strings.ToLower(message), q)) {
+				hitAt = len(items)
 			}
 		}
-		if r.IsSidechain {
+		if r.IsSidechain && !o.sidechain {
 			return true
 		}
 		switch r.Type {
@@ -367,6 +413,9 @@ func collect(path string, o viewOpts) (items []any, ords []int, hitAt int, err e
 					case "tool_result":
 						if c := calls[p.ToolUseID]; c != nil {
 							c.res = &toolResult{resultText(p.Content), p.IsError, r.ToolUseResult}
+							if hitAt < 0 && o.tools && q != "" && strings.Contains(strings.ToLower(c.res.text), q) {
+								hitAt = c.item
+							}
 						}
 					case "text":
 						texts = append(texts, p.Text)
@@ -406,8 +455,11 @@ func collect(path string, o viewOpts) (items []any, ords []int, hitAt int, err e
 						add(thinkingItem{p.Thinking})
 					}
 				case "tool_use":
-					c := &toolCall{id: p.ID, name: p.Name, input: p.Input}
+					c := &toolCall{id: p.ID, name: p.Name, input: p.Input, item: len(items)}
 					calls[p.ID] = c
+					if hitAt < 0 && o.tools && q != "" && strings.Contains(strings.ToLower(inputText(p.Input)), q) {
+						hitAt = len(items)
+					}
 					add(toolItem{c})
 				}
 			}
@@ -445,6 +497,33 @@ func collect(path string, o viewOpts) (items []any, ords []int, hitAt int, err e
 	return items, ords, hitAt, err
 }
 
+// inputText is the text of a tool call's input: every string in it, one per
+// line, so a search finds a command or a path as it was written.
+func inputText(raw json.RawMessage) string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	var out []string
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case string:
+			out = append(out, v)
+		case []any:
+			for _, x := range v {
+				walk(x)
+			}
+		case map[string]any:
+			for _, x := range v {
+				walk(x)
+			}
+		}
+	}
+	walk(v)
+	return strings.Join(out, "\n")
+}
+
 // tagged is the text between <name> and </name>, or "".
 func tagged(s, name string) string {
 	open, end := "<"+name+">", "</"+name+">"
@@ -467,6 +546,8 @@ var bullet = map[bool]string{true: "⏺", false: "●"}[runtime.GOOS == "darwin"
 
 type tview struct {
 	o      viewOpts
+	dir    string // the session's folder beside its transcript, for subagents
+	depth  int    // how many subagents deep this drawing is
 	w      int
 	cwd    string
 	md     *glamour.TermRenderer
@@ -1008,6 +1089,7 @@ func (v *tview) toolBody(c *toolCall) []string {
 	case "Agent", "Task":
 		var m struct {
 			Status            string
+			AgentID           string `json:"agentId"`
 			TotalToolUseCount int
 			TotalTokens       int
 			TotalDurationMs   int64
@@ -1021,8 +1103,24 @@ func (v *tview) toolBody(c *toolCall) []string {
 		line := fmt.Sprintf("Done (%s · %s tokens · %s)", plural(m.TotalToolUseCount, "tool use"),
 			fmtTokens(m.TotalTokens), fmtDuration(time.Duration(m.TotalDurationMs)*time.Millisecond))
 		lines := []string{line}
-		if v.o.verbose {
-			lines = append(lines, v.markdown(r.text, v.w-5)...)
+		if v.o.verbose { // what it did, step by step, or else its report
+			if sub := v.subagent(m.AgentID); len(sub) > 0 {
+				lines = append(lines, sub...)
+			} else {
+				lines = append(lines, v.markdown(r.text, v.w-5)...)
+			}
+		}
+		return v.result(lines)
+
+	case "Skill": // a forked skill runs in a subagent of its own
+		var m struct {
+			AgentID string `json:"agentId"`
+		}
+		lines := full()
+		if v.o.verbose && json.Unmarshal(r.meta, &m) == nil {
+			if sub := v.subagent(m.AgentID); len(sub) > 0 {
+				lines = append(v.styled(v.wrap(r.text, v.w-5), plainStyle), sub...)
+			}
 		}
 		return v.result(lines)
 

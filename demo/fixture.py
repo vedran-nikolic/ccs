@@ -23,9 +23,16 @@ def user(cwd, text):
     return {"type": "user", "cwd": cwd, "message": {"role": "user", "content": text}}
 
 
+replies = 0
+
+
 def asst(text):
-    return {"type": "assistant", "message": {"role": "assistant", "content": [
-        {"type": "text", "text": text}]}}
+    global replies
+    replies += 1
+    return {"type": "assistant", "message": {
+        "id": "msg_demo%03d" % replies, "role": "assistant", "model": "claude-opus-5-5",
+        "content": [{"type": "text", "text": text}],
+        "usage": {"input_tokens": 1200, "cache_read_input_tokens": 184000 * replies, "output_tokens": 2100}}}
 
 
 def tool_noise(n):
@@ -150,6 +157,8 @@ PROJECTS = {
         ("4a6e1d93-c2b8-47f0-9d3e-81b5a0c6f72d", 98, "ai", "Dark mode for admin panel",
          [("admin panel needs a dark mode", "Colours are now CSS variables with a "
            "`prefers-color-scheme` override.")], 90),
+        # opened and left: nothing said, so ccs marks it for clearing out
+        ("5e0f3b2a-91c7-4d6e-8a24-3f7b9c1d0e85", 120, "none", "", [], 0),
     ],
     "code/infra": [
         ("9d2f6b18-7e4a-4c0d-b1a3-6f8e2c5d9a07", 6, "renamed", "Postgres 18 upgrade",
